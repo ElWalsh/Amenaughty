@@ -1,6 +1,6 @@
-# Amenity
+# Amenaughty
 
-A live jungle firmware for the M-VAVE FM-1, by Presethead.
+Based on Amenity, a live jungle firmware for the M-VAVE FM-1, by Presethead.
 
 Amenity plays a break, sliced into sixteen 8ths, and lets you tear it up live
 from the panel. Hold a white key for a roll, a build, an echo or an
