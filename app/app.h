@@ -6,7 +6,7 @@
 #include <stdint.h>
 #include "plat.h"
 
-#define APP_NAME "AMENITY"
+#define APP_NAME "AMENAUGHTY"
 #define APP_SPLASH_RGB RGB(60, 200, 235)
 #if __has_include("../build/jungle/splash.inc")
 #define APP_SPLASH                       /* the logo (assets/splash.png) and the version: app_splash, app.c */
