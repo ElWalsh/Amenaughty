@@ -173,6 +173,12 @@ int jungle_current_slice(void);       /* the slice sounding (the last hit, rolls
 unsigned jungle_triplets_made(void);
 /* CANDY amount 0..127: how often the break drops out for a burst of scattered, mangled hits. */
 void jungle_candy(unsigned amount);
+/* The breaks CANDY may take its hits from: call again whenever the list changes. */
+void jungle_candy_bank_clear(void);
+void jungle_candy_bank_add(const uint8_t *data, unsigned frames);
+/* FX page, 0..127, on the break: LIMITER drives it into a peak limiter; TRANSIENTS sharpens hits, trims tails. */
+void jungle_limiter(unsigned amount);
+void jungle_transients(unsigned amount);
 void jungle_pattern_made(unsigned *rhythm, unsigned *warp);
 int jungle_roll_active(void);         /* roll key while sounding, else -1 */
 void jungle_pattern(struct jungle_step out[JUNGLE_STEPS]);
