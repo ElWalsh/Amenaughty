@@ -515,6 +515,17 @@ static void encoders_input(uint32_t btn, uint32_t now)
     for (k = 0; k < NE; k++)
         if ((e[k] = plat_enc(k)) != 0)
             ui.redraw = 1;
+    /* K1-K4 speed up with the hand: under 30 ms a detent they travel 4 times as far, under 70 ms twice */
+    if (st.page == PAGE_MAIN || st.page == PAGE_FX)
+        for (k = 0; k < 4; k++) {
+            static uint32_t last[4];
+            int32_t d = e[EN_K1 + k];
+            if (!d)
+                continue;
+            uint32_t each = (now - last[k]) / (uint32_t)(d < 0 ? -d : d);
+            last[k] = now;
+            e[EN_K1 + k] = d * (each < 30u ? 4 : each < 70u ? 2 : 1);
+        }
     if (e[EN_SELECT] && st.page == PAGE_LINK) {   /* on the connections page: the cursor */
         int row = (int)ui.link_row + (e[EN_SELECT] > 0 ? 1 : -1), last = link_ui_row();
         ui.link_row = (uint8_t)(row < 0 ? 0 : row > last ? last : row);
