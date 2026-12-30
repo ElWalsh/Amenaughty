@@ -175,7 +175,7 @@ unsigned jungle_triplets_made(void);
 void jungle_candy(unsigned amount);
 /* The breaks CANDY may take its hits from: call again whenever the list changes. */
 void jungle_candy_bank_clear(void);
-void jungle_candy_bank_add(const uint8_t *data, unsigned frames);
+void jungle_candy_bank_add(const uint8_t *data, unsigned frames, const uint8_t *shots);
 /* FX page, 0..127, on the break: LIMITER drives it into a peak limiter; TRANSIENTS sharpens hits, trims tails. */
 void jungle_stems(const int32_t **brk, const int32_t **candy, unsigned *max);
 void jungle_limiter(unsigned amount);
