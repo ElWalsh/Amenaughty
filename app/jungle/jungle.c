@@ -163,6 +163,19 @@ static int32_t pos_to, pos_step, pos_now, far_low, echo_fb, damp_l, damp_r;
 static uint32_t echo_time_r = 3000;
 static volatile int32_t ctl_limit, ctl_trans, ctl_ott;
 static uint16_t candy_next, candy_len;
+/* SNAPBACK: the bar's first hit, kept with a smear behind it and played backwards into the next downbeat. */
+enum { SNAP_SIZE = 16384, STEM_MAX = 512 };
+static int16_t snap[SNAP_SIZE] PLAT_POOL;
+static uint32_t snap_len, snap_in, snap_out, snap_total;   /* captured length; write position; samples left to play */
+static int32_t duck = 256;
+/* the block's two parts, for USB channels 3 to 6 */
+static int32_t stem_break[STEM_MAX], stem_candy[2 * STEM_MAX];
+/* a candy hit's own attack */
+enum { HIT_PLAIN, HIT_DIVE, HIT_RISE, HIT_ZAP, HIT_CRUNCH, HIT_RING, HIT_STUTTER };
+static uint8_t hit_kind;
+static uint32_t hit_age, hit_rate, hit_phase, hit_step, hit_noise = 22222, hit_loop;
+static int16_t hit_mem[1024] PLAT_POOL;
+static int32_t tr_l1, tr_l2, tr_h1, tr_h2;
 static uint8_t candy_shape, candy_shift;
 static int32_t shape_now = 32767, shape_to = 32767;
 static int32_t lim_env, lim_gain = 4096, tr_fast, tr_slow, tr_short, tr_long, tr_gain = 4096;
@@ -915,6 +928,19 @@ static JUNGLE_AUDIO_CODE void candy_fire(void)
     to_candy = 1;
     trigger(slice, pitch, level, gate, tone, stretch);
     to_candy = 0;
+    hit_kind = (uint8_t)(rnd() < 24576U ? HIT_PLAIN : 1U + rnd_below(6));
+    hit_age = 0;
+    hit_phase = 0;
+    hit_step = 0x08000000U + (rnd() << 14);              /* the zap's and the ring's pitch */
+    hit_loop = 180U + rnd_below(800);                    /* the stutter's length */
+    hit_rate = 0;
+    for (unsigned k = 0; k < 2; ++k) {
+        struct voice *v = &candy_voices[k];
+        if (v->active && !v->releasing && !v->grain_rate && (hit_kind == HIT_DIVE || hit_kind == HIT_RISE)) {
+            hit_rate = v->rate;
+            v->rate = hit_kind == HIT_DIVE ? v->rate * 5U : v->rate / 4U;
+        }
+    }
 }
 
 /* One sample of candy: levelled, placed round the head (the far ear later, quieter and duller, as a head
@@ -924,6 +950,12 @@ static JUNGLE_AUDIO_CODE void candy_render(int32_t *l, int32_t *r)
     int32_t x = 0;
     for (unsigned k = 0; k < 2; ++k)
         if (candy_voices[k].active) x += render_voice(&candy_voices[k]);
+    if (hit_rate && !(hit_age & 31U))            /* the dive or the rise settles on its pitch in some 20 ms */
+        for (unsigned k = 0; k < 2; ++k) {
+            struct voice *v = &candy_voices[k];
+            if (v->active && !v->releasing && !v->grain_rate)
+                v->rate = (uint32_t)((int32_t)v->rate + ((int32_t)hit_rate - (int32_t)v->rate) / 6);
+        }
     int32_t mag = x < 0 ? -x : x;
     candy_env = mag > candy_env ? mag : candy_env - (candy_env >> 10);
     if (!(echo_at & 255U)) {
@@ -933,6 +965,21 @@ static JUNGLE_AUDIO_CODE void candy_render(int32_t *l, int32_t *r)
     x = (x * candy_level) >> 8;
     x = x > 14000 ? 14000 + (x - 14000) / 4 : x < -14000 ? -14000 + (x + 14000) / 4 : x;
     x = x > 19000 ? 19000 : x < -19000 ? -19000 : x;
+    if (hit_kind == HIT_ZAP && hit_age < 900U) {          /* a falling square chirp */
+        hit_phase += hit_step;
+        hit_step -= hit_step >> 8;
+        x += (hit_phase >> 31 ? 1 : -1) * (int32_t)((900U - hit_age) * 11U);
+    } else if (hit_kind == HIT_CRUNCH && hit_age < 500U) { /* a snap of noise */
+        hit_noise = hit_noise * 1664525U + 1013904223U;
+        x += ((int32_t)(hit_noise >> 17) - 16384) * (int32_t)(500U - hit_age) / 500;
+    } else if (hit_kind == HIT_RING && hit_age < 2600U) {
+        hit_phase += hit_step << 1;
+        if (hit_phase >> 31) x = -x;
+    } else if (hit_kind == HIT_STUTTER && hit_age < hit_loop * 4U) {   /* the very front, four times */
+        if (hit_age < hit_loop) hit_mem[hit_age] = (int16_t)(x > 32767 ? 32767 : x < -32768 ? -32768 : x);
+        else x = hit_mem[hit_age % hit_loop];
+    }
+    ++hit_age;
     x = ott_run(&ott_candy, x, 100);
     if (candy_left && !(echo_at & 63U)) {
         int32_t done = candy_len ? (int32_t)(((uint32_t)(candy_len - candy_left) << 15) / candy_len) : 0;
@@ -1003,7 +1050,15 @@ static JUNGLE_AUDIO_CODE int32_t punch(int32_t x)
             want = (want * (256 - ((tail * amount * 3) >> 9))) >> 8;
             tr_gain += (want - tr_gain) / 4;
         }
-        x = mul_shr(x, tr_gain, 12);
+        tr_l1 += mul_shr((x << 8) - tr_l1, 840, 15);        /* 180 Hz */
+        tr_l2 += mul_shr(tr_l1 - tr_l2, 840, 15);
+        tr_h1 += mul_shr((x << 8) - tr_h1, 11500, 15);      /* 3 kHz */
+        tr_h2 += mul_shr(tr_h1 - tr_h2, 11500, 15);
+        int32_t low = tr_l2 >> 8, mid = (tr_h2 >> 8) - low, high = x - (tr_h2 >> 8);
+        int32_t lift = tr_gain > 4096 ? tr_gain - 4096 : 0;
+        /* the bass is never trimmed; the middle takes less of the lift than the top */
+        x = mul_shr(low, 4096 + lift / 2, 12) + mul_shr(mid, tr_gain > 4096 ? 4096 + lift * 2 / 5 : tr_gain, 12) +
+            mul_shr(high, tr_gain, 12);
     }
     if (limit) {
         x = mul_shr(x, 256 + limit * 512 / 127, 8);            /* up to +9.5 dB into it */
@@ -1086,7 +1141,19 @@ static JUNGLE_AUDIO_CODE void on_tick(void)
         }
     }
     stretch_all = roll_now && rolls[roll_now - 1U].kind == STRETCH_ALL;
-    if (offset == 0 && !candy_left && ctl_candy) candy_start(step);
+    if (offset == 0 && ctl_candy && !roll_now && !snap_total) {
+        unsigned sixteenth = (unsigned)JUNGLE_RATE * 150U / (ctl_eff ? (unsigned)ctl_eff : 1600U);
+        unsigned steps = sixteenth * 2U <= SNAP_SIZE ? 2U : 1U;
+        if ((step & 15U) == 16U - steps && !candy_left && snap_len >= sixteenth * steps &&
+            rnd() < ctl_candy * 170U)
+            snap_total = snap_out = sixteenth * steps;
+        if (!(step & 15U) && !candy_left) {       /* a downbeat: keep what it sounds like */
+            snap_len = sixteenth * steps < SNAP_SIZE ? sixteenth * steps : SNAP_SIZE;
+            snap_in = 0;
+        }
+    }
+    if (roll_now) snap_out = snap_total = 0;
+    if (offset == 0 && !candy_left && !snap_total && ctl_candy) candy_start(step);
     if (roll_now) candy_left = 0;              /* a held roll or a fill wins */
     if (roll_now || (seq_fire && s->active)) trip_left = 0;   /* a roll or a new hit ends the triplet */
     if (roll_now && !stretch_all) {
@@ -1256,6 +1323,7 @@ JUNGLE_AUDIO_CODE void jungle_render(int32_t *out, unsigned frames, uint32_t now
         for (unsigned i = 0; i < 2; ++i) if (voices[i].active) voices[i].releasing = 1;
         for (unsigned i = 0; i < 2; ++i) if (candy_voices[i].active) candy_voices[i].releasing = 1;
         candy_left = candy_rest = 0;
+        snap_len = snap_in = snap_out = snap_total = 0;
         roll_now = 0;
         view_roll = -1;
         view_step = -1;
@@ -1435,10 +1503,40 @@ JUNGLE_AUDIO_CODE void jungle_render(int32_t *out, unsigned frames, uint32_t now
         int32_t cl, cr;
         candy_render(&cl, &cr);
         mix = punch(mix);
+        if (snap_in < snap_len) {                /* capturing, with a smear that reads as a swell backwards */
+            int32_t v = mix + (snap_in >= 1499U ? snap[snap_in - 1499U] * 9 / 16 : 0);
+            snap[snap_in++] = (int16_t)(v > 32767 ? 32767 : v < -32768 ? -32768 : v);
+        }
+        int32_t sl = 0, sr = 0;
+        if (snap_out) {
+            uint32_t at = --snap_out, done = snap_total - at;
+            int32_t rise = 64 + (int32_t)(done * 192U / snap_total);
+            sl = snap[at] * rise >> 8;
+            sr = snap[at + 260U < snap_total ? at + 260U : at] * rise >> 8;     /* wide */
+            if (!snap_out) snap_total = 0;
+        }
+        duck += snap_total ? (duck > 0 ? -1 : 0) : (duck < 256 ? 8 : 0);       /* out gently, back at once */
+        if (duck > 256) duck = 256;
+        mix = mix * duck >> 8;
+        cl += sl;
+        cr += sr;
+        if (i < STEM_MAX) {
+            stem_break[i] = mix;
+            stem_candy[2 * i] = cl;
+            stem_candy[2 * i + 1] = cr;
+        }
         out[2 * i] += ceiling(mix + cl) << 7;
         out[2 * i + 1] += ceiling(mix + cr) << 7;
 #ifdef JUNGLE_TRACE
         ++jungle_host_frame;
 #endif
     }
+}
+
+/* the block just rendered, apart: the break (both sides alike) and CANDY, as int32 at the mix's scale */
+void jungle_stems(const int32_t **brk, const int32_t **candy, unsigned *max)
+{
+    *brk = stem_break;
+    *candy = stem_candy;
+    *max = STEM_MAX;
 }

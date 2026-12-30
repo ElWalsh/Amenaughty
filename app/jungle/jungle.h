@@ -177,6 +177,7 @@ void jungle_candy(unsigned amount);
 void jungle_candy_bank_clear(void);
 void jungle_candy_bank_add(const uint8_t *data, unsigned frames);
 /* FX page, 0..127, on the break: LIMITER drives it into a peak limiter; TRANSIENTS sharpens hits, trims tails. */
+void jungle_stems(const int32_t **brk, const int32_t **candy, unsigned *max);
 void jungle_limiter(unsigned amount);
 void jungle_transients(unsigned amount);
 void jungle_pattern_made(unsigned *rhythm, unsigned *warp);
