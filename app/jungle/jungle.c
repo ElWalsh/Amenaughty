@@ -161,7 +161,10 @@ enum { SPACE_SIDE, SPACE_ORBIT, SPACE_JUMP, SPACE_SPLIT, SPACE_PINGPONG };
 static uint8_t candy_space, candy_gate, candy_send, echo_cross, last_kind;
 static int32_t pos_to, pos_step, pos_now, far_low, echo_fb, damp_l, damp_r;
 static uint32_t echo_time_r = 3000;
-static volatile int32_t ctl_limit, ctl_trans;
+static volatile int32_t ctl_limit, ctl_trans, ctl_ott;
+static uint16_t candy_next, candy_len;
+static uint8_t candy_shape, candy_shift;
+static int32_t shape_now = 32767, shape_to = 32767;
 static int32_t lim_env, lim_gain = 4096, tr_fast, tr_slow, tr_short, tr_long, tr_gain = 4096;
 static uint32_t fx_n;
 static int16_t echo_l[ECHO_SIZE] PLAT_POOL, echo_r[ECHO_SIZE] PLAT_POOL;
@@ -474,18 +477,8 @@ void jungle_saturation(unsigned amount)
 }
 void jungle_compression(unsigned amount)
 {
-    /* Threshold 0..-24 dB, ratio 1..6 (Q8). Make-up: half the reduction a
-     * full-scale signal gets, plus 0.00036 dB * amount^2, which the break
-     * measured as the rest (the peak envelope keeps the gain down between
-     * hits). */
-    int a = (int)clamp127(amount), threshold = -a * 48 / 127; /* half-dB */
-    int ratio = 256 + a * 1280 / 127;
-    int makeup = (-threshold) * (ratio - 256) / ratio / 2 + a * a * 72 / 100000;
-    for (unsigned i = 0; i < 256; ++i) {
-        int over = level_db[i] - threshold, reduce = over > 0 ? over * (ratio - 256) / ratio : 0;
-        comp_table[i] = (int16_t)half_db_gain(makeup - reduce);
-    }
-    ctl_comp_on = a ? 1U : 0U;
+    ctl_ott = (int32_t)clamp127(amount);
+    ctl_comp_on = 0U;
 }
 void jungle_feedback_note(unsigned pitch_class) { ctl_comb_delay = comb_notes[pitch_class % 12U]; }
 void jungle_feedback_delay(unsigned tenths)
@@ -741,11 +734,49 @@ static JUNGLE_AUDIO_CODE void fire_roll(void)
     roll_wait = (uint16_t)every;
 }
 
+/* A three-band up-and-down compressor after the manner of OTT, leaning to a U: low and top forward, the
+ * middle back. The bands add back to the input exactly when left alone. */
+struct ott { int32_t l1, l2, h1, h2, env[3], gain[3], to[3]; uint32_t n; };
+static struct ott ott_break, ott_candy;
+static inline int32_t ott_run(struct ott *o, int32_t x, int32_t amount)
+{
+    static const int32_t aim[3] = {10500, 4200, 5200};
+    static const int32_t tilt[3] = {6900, 4100, 8200};          /* Q12, with make-up: low and top 4 to 5 dB over the middle */
+    static const uint8_t attack[3] = {8, 7, 6}, release[3] = {12, 11, 10};
+    o->l1 += mul_shr((x << 8) - o->l1, 560, 15);                /* 120 Hz */
+    o->l2 += mul_shr(o->l1 - o->l2, 560, 15);
+    o->h1 += mul_shr((x << 8) - o->h1, 9800, 15);               /* 2.5 kHz */
+    o->h2 += mul_shr(o->h1 - o->h2, 9800, 15);
+    int32_t band[3], y = 0;
+    band[0] = o->l2 >> 8;
+    band[1] = (o->h2 >> 8) - band[0];
+    band[2] = x - (o->h2 >> 8);
+    for (unsigned i = 0; i < 3; ++i) {
+        int32_t m = band[i] < 0 ? -band[i] : band[i], e = o->env[i];
+        e += (m - e) >> (m > e ? attack[i] - 2 : release[i]);
+        o->env[i] = e;
+        if (!(o->n & 15U)) {
+            int32_t want = (aim[i] << 12) / (e > 200 ? e : 200);
+            if (want > 4 * 4096) want = 4 * 4096;               /* up to 12 dB of lift */
+            if (e < 600) want = 4096 + (want - 4096) * e / 600; /* leave the noise floor down */
+            o->to[i] = mul_shr(3 * want / 4 + 1024, tilt[i], 12);
+        }
+        if (!o->gain[i]) o->gain[i] = 4096;
+        o->gain[i] += (o->to[i] - o->gain[i]) >> 6;             /* smooth: no buzz */
+        y += mul_shr(band[i], o->gain[i], 12);
+    }
+    ++o->n;
+    int32_t a = y < 0 ? -y : y;                                 /* soft top */
+    if (a > 22000) { a = 22000 + ((a - 22000) >> 2); y = y < 0 ? -a : a; }
+    return x + (y - x) * amount / 127;
+}
+
 /* CANDY: on a 16th the break may drop out (it ducks completely) for a burst, all on the grid, with a rest
  * after it. Each burst draws a break, a figure, a note length, a gate, a place in the stereo field and how
  * much of an echo it leaves, as it plays, so it does not come back with the loop. */
 enum { CANDY_SCATTER, CANDY_RISE, CANDY_FALL, CANDY_BOOM, CANDY_ROLL, CANDY_POLY, CANDY_STAB, CANDY_BROKEN,
-       CANDY_CLOUD, CANDY_HALF, CANDY_KINDS };
+       CANDY_CLOUD, CANDY_HALF, CANDY_SWELL, CANDY_DRONE, CANDY_ZIP, CANDY_ERRATIC, CANDY_KINDS };
+enum { SHAPE_FLAT, SHAPE_SWELL, SHAPE_DIE, SHAPE_PULSE };
 static JUNGLE_AUDIO_CODE void candy_break(void)
 {
     unsigned n = bank_n;
@@ -784,6 +815,17 @@ static JUNGLE_AUDIO_CODE void candy_start(unsigned step)
     candy_mask = (uint16_t)(rnd() | 1U);
     candy_slice = (uint8_t)rnd_below(JUNGLE_SLICES);
     candy_break();
+    if ((candy_kind == CANDY_SWELL || candy_kind == CANDY_DRONE) && len < 6U) {
+        len = 6U + rnd_below(7);
+        if (step + len > JUNGLE_STEPS) len = JUNGLE_STEPS - step;
+        candy_left = (uint16_t)(len * JUNGLE_TICKS);
+    }
+    candy_len = candy_left;
+    candy_next = 0;
+    candy_shift = (uint8_t)rnd_below(11);        /* the whole burst up or down, -5 to +5 */
+    candy_shape = (uint8_t)rnd_below(4);
+    if (candy_kind == CANDY_SWELL) candy_shape = SHAPE_SWELL;
+    if (candy_kind == CANDY_STAB || candy_kind == CANDY_BOOM) candy_shape = SHAPE_FLAT;
     /* where it sits: ping-pong only now and then */
     unsigned where = rnd_below(16);
     candy_space = where < 5U ? SPACE_SIDE : where < 9U ? SPACE_ORBIT : where < 12U ? SPACE_JUMP :
@@ -831,8 +873,18 @@ static JUNGLE_AUDIO_CODE void candy_fire(void)
     }
     if (candy_kind == CANDY_ROLL && candy_left <= 2U * JUNGLE_TICKS)
         every = JUNGLE_TICKS / 2;              /* the roll doubles for its last 8th */
-    if (candy_at % every) return;
+    if (candy_at < candy_next) return;
     n = candy_at / every;
+    if (candy_kind == CANDY_ZIP) {               /* speeds up or slows down, on the 64ths */
+        unsigned left = candy_shift & 1U ? candy_left : candy_at;
+        every = 12U * (1U + left / 96U);
+        n = candy_at / 24U;
+    } else if (candy_kind == CANDY_ERRATIC) {
+        static const uint8_t any[6] = {24, 24, 48, 72, 96, 144};
+        every = any[rnd_below(6)];
+        n = candy_at / 48U;
+    }
+    candy_next = (uint16_t)(candy_at + every);
     gate = candy_gate == 0 ? every / 2U : candy_gate == 1 ? every : every * 3U;
     if (gate < JUNGLE_TICKS / 2) gate = JUNGLE_TICKS / 2;
     switch (candy_kind) {
@@ -847,14 +899,21 @@ static JUNGLE_AUDIO_CODE void candy_fire(void)
                        slice = rnd_below(JUNGLE_SLICES); break;
     case CANDY_CLOUD:  pitch = 12 + (int)rnd_below(13); slice = rnd_below(JUNGLE_SLICES); stretch = 1;
                        gate = every / 2U; break;
+    case CANDY_SWELL:  if (n && candy_gate) return; pitch = -12; stretch = 1; gate = candy_gate ? candy_left : every; break;
+    case CANDY_DRONE:  if (candy_at) return; pitch = -24; stretch = 1; gate = candy_left; break;
+    case CANDY_ZIP:    pitch = (int)(n & 7U) * 3; gate = every; break;
+    case CANDY_ERRATIC: candy_break(); pitch = far[rnd_below(8)]; slice = rnd_below(JUNGLE_SLICES);
+                       stretch = rnd() < 8192U; gate = every; break;
     default:           candy_break(); pitch = far[rnd_below(8)]; slice = rnd_below(JUNGLE_SLICES);
                        stretch = rnd() < 16384U; break;
     }
     if (rnd() < 16384U && candy_kind != CANDY_BOOM) tone = FULL / 3;   /* now and then a darker hit */
     if (candy_space == SPACE_JUMP) pos_to = (int32_t)rnd_below(513) - 256;
     if (candy_space == SPACE_PINGPONG) { candy_side = -candy_side; pos_to = candy_side * 256; }
+    pitch += (int)candy_shift - 5;
+    int32_t level = rnd() < 16384U ? FULL / 2 : FULL;  /* accents */
     to_candy = 1;
-    trigger(slice, pitch, FULL, gate, tone, stretch);
+    trigger(slice, pitch, level, gate, tone, stretch);
     to_candy = 0;
 }
 
@@ -867,13 +926,22 @@ static JUNGLE_AUDIO_CODE void candy_render(int32_t *l, int32_t *r)
         if (candy_voices[k].active) x += render_voice(&candy_voices[k]);
     int32_t mag = x < 0 ? -x : x;
     candy_env = mag > candy_env ? mag : candy_env - (candy_env >> 10);
-    if (!(echo_at & 31U)) {
+    if (!(echo_at & 255U)) {
         int32_t want = (18000 << 8) / (candy_env > 3700 ? candy_env : 3700);
         candy_level += (want - candy_level) / 4;
     }
     x = (x * candy_level) >> 8;
     x = x > 14000 ? 14000 + (x - 14000) / 4 : x < -14000 ? -14000 + (x + 14000) / 4 : x;
     x = x > 19000 ? 19000 : x < -19000 ? -19000 : x;
+    x = ott_run(&ott_candy, x, 100);
+    if (candy_left && !(echo_at & 63U)) {
+        int32_t done = candy_len ? (int32_t)(((uint32_t)(candy_len - candy_left) << 15) / candy_len) : 0;
+        shape_to = candy_shape == SHAPE_SWELL ? 1500 + mul_shr(done, done, 15) * 31 / 32 :
+                   candy_shape == SHAPE_DIE ? 32767 - done * 7 / 8 :
+                   candy_shape == SHAPE_PULSE ? (candy_at / 48U & 1U ? 9000 : 32767) : 32767;
+    }
+    shape_now += (shape_to - shape_now) >> 6;
+    x = mul_shr(x, shape_now, 15);
     if (!(echo_at & 7U)) pos_now += pos_to > pos_now ? 1 : pos_to < pos_now ? -1 : 0;
     if ((candy_space == SPACE_JUMP || candy_space == SPACE_PINGPONG) && !candy_env) pos_now = pos_to;
     ear[ear_at & (EAR_SIZE - 1)] = (int16_t)x;
@@ -916,10 +984,12 @@ static inline int32_t ceiling(int32_t x)
     return x < 0 ? -a : a;
 }
 
-/* The break's last two effects: TRANSIENTS, then the LIMITER. */
+/* The break's last effects: TRANSIENTS, then the LIMITER. */
 static JUNGLE_AUDIO_CODE int32_t punch(int32_t x)
 {
-    int32_t amount = ctl_trans, limit = ctl_limit, m = x < 0 ? -x : x;
+    int32_t amount = ctl_trans, limit = ctl_limit, m;
+    if (ctl_ott) x = ott_run(&ott_break, x, ctl_ott);
+    m = x < 0 ? -x : x;
     if (amount) {
         tr_fast = m > tr_fast ? m : tr_fast - (tr_fast >> 7);
         tr_slow += (m - tr_slow) >> (m > tr_slow ? 9 : 11);
