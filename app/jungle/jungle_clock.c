@@ -62,6 +62,7 @@ enum { WIDE_PULSES = 24, MID_PULSES = 24 * 8, FAR_PULSES = 6, GAP_PULSES = 3 };
 #define CLOCK_LEAN_K 0.03125f    /* its averaging, per pulse (about 32) */
 #endif
 
+#define MIN_PERIOD (6.0e8f / (float)JUNGLE_BPM_MAX_X10)   /* ticks a pulse at the fastest tempo */
 static struct jungle_follow pub;
 static uint32_t pulse, first_t, last_t, source;
 static uint32_t t1;              /* the time predicted for the next pulse: t1 + t1_frac */
@@ -165,7 +166,8 @@ static float idle_period(uint32_t from, uint32_t t)
     if (from != idle_src || idle_count < IDLE_MIN || (int32_t)(t - idle_last) > (int32_t)(JUNGLE_TICK_HZ / 2U)) return 0.0f;
     uint32_t n = idle_count - 1U < IDLE_N - 1U ? idle_count - 1U : IDLE_N - 1U;
     uint32_t newest = idle_t[(idle_count - 1U) % IDLE_N], oldest = idle_t[(idle_count - 1U - n) % IDLE_N];
-    return (float)(newest - oldest) / (float)n;
+    float p = (float)(newest - oldest) / (float)n;
+    return p < MIN_PERIOD ? 0.0f : p;
 }
 
 /* the slope of the fit: the period, else 0 */
@@ -253,6 +255,14 @@ static void take(uint32_t t)
     float e = (float)(int32_t)(t - t1) - t1_frac;
     int32_t gap = (int32_t)(t - took_t);
     took_t = t;
+    if (gap >= 0 && (float)gap < MIN_PERIOD) {
+        /* closer together than the fastest tempo allows: pulses sent in a rush. Count it, but keep the tempo */
+        uint32_t t0 = t1;
+        float t0_frac = t1_frac;
+        advance(&t1, &t1_frac, per);
+        publish(t0, t0_frac);
+        return;
+    }
     if (coasting || (float)gap > per * GAP_PULSES) {
         /* back after a gap: the sender went on meanwhile, so this is the pulse nearest in time on the loop's line
          * (the ones missed counted; while coasting that line went on alone up to now) */
