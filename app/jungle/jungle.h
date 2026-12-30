@@ -171,6 +171,8 @@ int jungle_current_step(void);        /* -1 while stopped */
 int jungle_current_slice(void);       /* the slice sounding (the last hit, rolls and one-shots too), else -1 */
 /* The variation and warp the pattern playing was made with (a turn applies from the next pattern). */
 unsigned jungle_triplets_made(void);
+/* CANDY amount 0..127: how often the break drops out for a burst of scattered, mangled hits. */
+void jungle_candy(unsigned amount);
 void jungle_pattern_made(unsigned *rhythm, unsigned *warp);
 int jungle_roll_active(void);         /* roll key while sounding, else -1 */
 void jungle_pattern(struct jungle_step out[JUNGLE_STEPS]);

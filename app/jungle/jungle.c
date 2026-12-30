@@ -143,6 +143,10 @@ static volatile int8_t ctl_transpose;
 static volatile uint8_t ctl_filter = FILTER_OPEN;
 static volatile uint8_t ctl_triplets, view_made_triplets;
 static uint8_t trip_left, trip_wait;
+static volatile uint8_t ctl_candy;
+static uint16_t candy_left, candy_at;          /* ticks left of the burst, ticks into it */
+static uint8_t candy_kind, candy_every, candy_slice;
+static int32_t candy_pan, pan_now;             /* -256 left .. 256 right; where it is and where it is heading */
 static volatile uint8_t ctl_warp, ctl_stretch_hold;
 static volatile uint32_t ctl_stretch_ratio = 16384; /* timeline / grain speed, Q16: 1 / slow; 4x, the user's pick */
 /* Slower holds each slice's loud attack longer: -0.8, -1.4, -2.0 dB for
@@ -376,6 +380,7 @@ void jungle_pitch(int semitones)
 void jungle_filter(unsigned value) { ctl_filter = clamp127(value); }
 void jungle_warp(unsigned amount) { ctl_warp = clamp127(amount); }
 void jungle_triplets(unsigned amount) { ctl_triplets = clamp127(amount); }
+void jungle_candy(unsigned amount) { ctl_candy = clamp127(amount); }
 static uint32_t isqrt(uint32_t v)
 {
     uint32_t r = 0;
@@ -697,6 +702,49 @@ static JUNGLE_AUDIO_CODE void fire_roll(void)
     roll_wait = (uint16_t)every;
 }
 
+/* CANDY: at set places in the two bars the break may drop out (it ducks completely) for a burst of hits, all
+ * on the grid. Everything is drawn as it plays, so a burst does not come back with the loop, frozen or not.
+ * The end of the loop comes first and most often; the others join as the knob goes up. */
+enum { CANDY_SCATTER, CANDY_RISE, CANDY_FALL, CANDY_BOOM, CANDY_KINDS };
+static JUNGLE_AUDIO_CODE void candy_start(unsigned step)
+{
+    static const struct { uint8_t at, len; uint16_t weight; } spot[] = {
+        {28, 4, 516}, {14, 2, 330}, {22, 2, 250}, {6, 2, 200}, {18, 2, 150}, {10, 2, 120}};
+    for (unsigned i = 0; i < sizeof spot / sizeof spot[0]; ++i) {
+        if (spot[i].at != step || rnd() >= ctl_candy * (uint32_t)spot[i].weight)
+            continue;
+        candy_kind = (uint8_t)rnd_below(CANDY_KINDS);
+        candy_left = (uint16_t)(spot[i].len * JUNGLE_TICKS);
+        candy_at = 0;
+        /* 16ths, 32nds or 16th triplets; a boom is one hit */
+        static const uint8_t grid[] = {JUNGLE_TICKS, JUNGLE_TICKS / 2, 2 * JUNGLE_TICKS / 3};
+        candy_every = grid[rnd_below(3)];
+        candy_slice = (uint8_t)rnd_below(JUNGLE_SLICES);
+    }
+}
+
+static JUNGLE_AUDIO_CODE void candy_fire(void)
+{
+    static const int8_t far[] = {-24, -19, -12, 7, 12, 17, 19, 24};
+    unsigned n = candy_at / candy_every, slice = candy_slice, stretch = 0, gate = candy_every * 3U / 4U;
+    int pitch;
+    if (candy_kind == CANDY_RISE || candy_kind == CANDY_FALL) {
+        pitch = -12 + 3 * (int)(n > 12 ? 12 : n);
+        if (candy_kind == CANDY_FALL) pitch = -pitch;
+    } else if (candy_kind == CANDY_BOOM) {
+        if (candy_at) return;
+        pitch = -24;
+        stretch = rnd() & 1U;
+        gate = candy_left;
+    } else {
+        pitch = far[rnd_below(8)];
+        slice = rnd_below(JUNGLE_SLICES);
+        stretch = rnd() < 16384U;              /* one in four grainy */
+    }
+    candy_pan = candy_kind == CANDY_BOOM ? 0 : (n & 1U ? 1 : -1) * (int32_t)(96U + rnd_below(128));
+    trigger(slice, pitch, FULL, gate, FULL, stretch);
+}
+
 static JUNGLE_AUDIO_CODE void on_tick(void)
 {
     if (pend_on && real_u % REAL_BAR == 0) {   /* the clock's next bar: the time waiting comes in, and the pattern
@@ -757,11 +805,18 @@ static JUNGLE_AUDIO_CODE void on_tick(void)
         }
     }
     stretch_all = roll_now && rolls[roll_now - 1U].kind == STRETCH_ALL;
+    if (offset == 0 && !candy_left && ctl_candy) candy_start(step);
+    if (roll_now) candy_left = 0;              /* a held roll or a fill wins */
     if (roll_now || (seq_fire && s->active)) trip_left = 0;   /* a roll or a new hit ends the triplet */
     if (roll_now && !stretch_all) {
         if (roll_wait == 0) fire_roll();
         --roll_wait;
         if (roll_elapsed < 0xffffU) ++roll_elapsed;
+    } else if (candy_left) {                   /* the break is out: only the burst sounds */
+        if (candy_at % candy_every == 0) candy_fire();
+        ++candy_at;
+        trip_left = 0;
+        if (!--candy_left) candy_pan = 0;
     } else if (seq_fire && s->active) {
         /* With STRETCH held the pattern itself plays, every hit stretched. */
         trigger(s->slice, s->pitch, FULL, pitch_gate(s->pitch, s->stretch | ctl_stretch_hold | stretch_all, JUNGLE_TICKS), FULL, s->stretch);
@@ -1094,8 +1149,11 @@ JUNGLE_AUDIO_CODE void jungle_render(int32_t *out, unsigned frames, uint32_t now
             if (k) x = filter < FILTER_OPEN ? filter_low : filter > FILTER_OPEN ? high : x;
         }
         mix = x << 1;
-        out[2 * i] += mix << 7;
-        out[2 * i + 1] += mix << 7;
+        /* Candy bounces between the sides; the break stays in the middle. */
+        pan_now += candy_pan > pan_now ? 1 : candy_pan < pan_now ? -1 : 0;
+        int32_t l = 256 - (pan_now > 0 ? pan_now * 3 / 4 : 0), r = 256 + (pan_now < 0 ? pan_now * 3 / 4 : 0);
+        out[2 * i] += (mix * l >> 8) << 7;
+        out[2 * i + 1] += (mix * r >> 8) << 7;
 #ifdef JUNGLE_TRACE
         ++jungle_host_frame;
 #endif
