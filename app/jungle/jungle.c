@@ -42,7 +42,7 @@
 
 #define TICK_THRESHOLD ((uint32_t)JUNGLE_RATE * 600U)
 #define BAR_TICKS (JUNGLE_STEPS * JUNGLE_TICKS)
-#define TRIPLET_TICKS (2U * JUNGLE_TICKS / 3U)   /* three to an 8th */
+#define TRIPLET_TICKS (4U * JUNGLE_TICKS / 3U)   /* 8th triplets: three to a beat */
 #define BEAT_TICKS (4 * JUNGLE_TICKS)
 #define FULL 32767
 #define SHOT_TICKS (JUNGLE_TICKS / 2)
@@ -554,13 +554,27 @@ static JUNGLE_AUDIO_CODE void generate(void)
             if (rnd() < 43691U) steps[i].stretch = 1;
             else steps[i].pitch = -12;
         }
-        /* Triplets: the 8th's hit three times over, in place of its own fill. (At 0 no random number is
-         * drawn, so the patterns are as before.) */
-        if (triplets && !early && rnd() < triplets * 258U) {
-            steps[i].triplet = 1;
-            steps[i + 1].active = 0;
-        }
     }
+    /* TRIPLETS knob: a half bar (never the first) takes one slower cross-rhythm in place of its own hits. Three in
+     * four are dotted 8ths, one hit on 16ths 1, 4 and 7; the rest are 8th triplets, one hit three times over a beat.
+     * (At 0 no random number is drawn, so the patterns are as before.) */
+    if (triplets)
+        for (unsigned i = 8; i < JUNGLE_STEPS; i += 8) {
+            if (rnd() >= triplets * 400U)
+                continue;
+            if (rnd() < 49152U) {
+                struct jungle_step hit = steps[i];
+                for (unsigned k = 0; k < 8U; ++k) {
+                    steps[i + k] = hit;
+                    steps[i + k].active = !(k % 3U);
+                }
+            } else {
+                unsigned at = i + (rnd() < 32768U ? 4U : 0U);
+                steps[at].triplet = 1;
+                for (unsigned k = 1; k < 4U; ++k)
+                    steps[at + k].active = 0;
+            }
+        }
     /* The flip: on the "and" of beat 3 the break starts again from the top (its kick) and plays on to the
      * end of the bar; the next bar is itself again. A chance per bar that follows the variation: never at
      * 0 (the straight break stays straight), one in four at the middle, one in two at the top. */

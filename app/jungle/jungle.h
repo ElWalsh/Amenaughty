@@ -84,7 +84,7 @@ void jungle_pitch(int semitones);
  * hit stretch, rolls and one-shots too. Grain: the piece length in ms (3..80)
  * and the splice crossfade in tenths of a ms (1..300, at most the piece). */
 void jungle_warp(unsigned amount);
-/* TRIPLETS amount 0..127: the chance per 8th that the pattern plays it as three 16th triplets. */
+/* TRIPLETS amount 0..127: the chance per half bar of dotted 8ths or, less often, 8th triplets. */
 void jungle_triplets(unsigned amount);
 void jungle_stretch_hold(unsigned on);
 void jungle_stretch_grain(unsigned piece_ms, unsigned fade_tenths);
