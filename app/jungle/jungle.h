@@ -34,7 +34,7 @@ enum {
  * Shrink: every repeat shorter and softer. */
 enum { JUNGLE_ROLL_KEYS = 16 };
 
-struct jungle_step { uint8_t active, slice, stretch; int8_t pitch; uint8_t flip; };   /* flip: from a flip */
+struct jungle_step { uint8_t active, slice, stretch; int8_t pitch; uint8_t flip, triplet; };   /* flip: from a flip */
 
 void jungle_init(void);
 /* Control task. Bind the break: SEA5 data from the sample bank (32 kHz mono,
@@ -84,6 +84,8 @@ void jungle_pitch(int semitones);
  * hit stretch, rolls and one-shots too. Grain: the piece length in ms (3..80)
  * and the splice crossfade in tenths of a ms (1..300, at most the piece). */
 void jungle_warp(unsigned amount);
+/* TRIPLETS amount 0..127: the chance per 8th that the pattern plays it as three 16th triplets. */
+void jungle_triplets(unsigned amount);
 void jungle_stretch_hold(unsigned on);
 void jungle_stretch_grain(unsigned piece_ms, unsigned fade_tenths);
 void jungle_stretch_slow(unsigned times);
@@ -168,6 +170,7 @@ int jungle_playing(void);
 int jungle_current_step(void);        /* -1 while stopped */
 int jungle_current_slice(void);       /* the slice sounding (the last hit, rolls and one-shots too), else -1 */
 /* The variation and warp the pattern playing was made with (a turn applies from the next pattern). */
+unsigned jungle_triplets_made(void);
 void jungle_pattern_made(unsigned *rhythm, unsigned *warp);
 int jungle_roll_active(void);         /* roll key while sounding, else -1 */
 void jungle_pattern(struct jungle_step out[JUNGLE_STEPS]);

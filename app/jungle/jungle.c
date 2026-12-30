@@ -42,6 +42,7 @@
 
 #define TICK_THRESHOLD ((uint32_t)JUNGLE_RATE * 600U)
 #define BAR_TICKS (JUNGLE_STEPS * JUNGLE_TICKS)
+#define TRIPLET_TICKS (2U * JUNGLE_TICKS / 3U)   /* three to an 8th */
 #define BEAT_TICKS (4 * JUNGLE_TICKS)
 #define FULL 32767
 #define SHOT_TICKS (JUNGLE_TICKS / 2)
@@ -140,6 +141,8 @@ static volatile uint16_t ctl_shot;    /* request counter << 4 | slice */
 static volatile uint32_t ctl_seed;
 static volatile int8_t ctl_transpose;
 static volatile uint8_t ctl_filter = FILTER_OPEN;
+static volatile uint8_t ctl_triplets, view_made_triplets;
+static uint8_t trip_left, trip_wait;
 static volatile uint8_t ctl_warp, ctl_stretch_hold;
 static volatile uint32_t ctl_stretch_ratio = 16384; /* timeline / grain speed, Q16: 1 / slow; 4x, the user's pick */
 /* Slower holds each slice's loud attack longer: -0.8, -1.4, -2.0 dB for
@@ -372,6 +375,7 @@ void jungle_pitch(int semitones)
 }
 void jungle_filter(unsigned value) { ctl_filter = clamp127(value); }
 void jungle_warp(unsigned amount) { ctl_warp = clamp127(amount); }
+void jungle_triplets(unsigned amount) { ctl_triplets = clamp127(amount); }
 static uint32_t isqrt(uint32_t v)
 {
     uint32_t r = 0;
@@ -489,6 +493,7 @@ void jungle_one_shot(unsigned slice)
 int jungle_current_step(void) { return view_step; }
 unsigned jungle_filter_now(void) { return view_filter; }
 int jungle_current_slice(void) { return voices[0].active || voices[1].active ? view_slice : -1; }
+unsigned jungle_triplets_made(void) { return view_made_triplets; }
 void jungle_pattern_made(unsigned *rhythm, unsigned *warp)
 {
     *rhythm = view_made_rhythm;
@@ -519,6 +524,7 @@ static JUNGLE_AUDIO_CODE void straight_pattern(void)
         steps[i].pitch = 0;
         steps[i].stretch = 0;
         steps[i].flip = 0;
+        steps[i].triplet = 0;
     }
     fill_key = 0;
 }
@@ -531,6 +537,8 @@ static JUNGLE_AUDIO_CODE void generate(void)
     unsigned rhythm = ctl_rhythm, warp = ctl_warp;
     view_made_rhythm = (uint8_t)rhythm;
     view_made_warp = (uint8_t)warp;
+    unsigned triplets = ctl_triplets;
+    view_made_triplets = (uint8_t)triplets;
     straight_pattern();
     for (unsigned i = 0; i < JUNGLE_STEPS; i += 2) {
         unsigned early = i < 8;
@@ -546,6 +554,12 @@ static JUNGLE_AUDIO_CODE void generate(void)
             if (rnd() < 43691U) steps[i].stretch = 1;
             else steps[i].pitch = -12;
         }
+        /* Triplets: the 8th's hit three times over, in place of its own fill. (At 0 no random number is
+         * drawn, so the patterns are as before.) */
+        if (triplets && !early && rnd() < triplets * 258U) {
+            steps[i].triplet = 1;
+            steps[i + 1].active = 0;
+        }
     }
     /* The flip: on the "and" of beat 3 the break starts again from the top (its kick) and plays on to the
      * end of the bar; the next bar is itself again. A chance per bar that follows the variation: never at
@@ -559,6 +573,7 @@ static JUNGLE_AUDIO_CODE void generate(void)
                 st->pitch = 0;
                 st->stretch = 0;
                 st->flip = 1;
+                st->triplet = 0;
             }
     /* SEQ fill: the phrase ends with one effect, from 8, 4 or 2 steps before
      * the end. 1/32 rolls only fit the last 2 steps, so 2 steps choose among
@@ -696,7 +711,7 @@ static JUNGLE_AUDIO_CODE void on_tick(void)
         if (request != seen_straight) {
             seen_straight = request;
             straight_pattern();
-            view_made_rhythm = view_made_warp = 0;
+            view_made_rhythm = view_made_warp = view_made_triplets = 0;
         }
         view_step = (int8_t)step;
     }
@@ -728,6 +743,7 @@ static JUNGLE_AUDIO_CODE void on_tick(void)
         }
     }
     stretch_all = roll_now && rolls[roll_now - 1U].kind == STRETCH_ALL;
+    if (roll_now || (seq_fire && s->active)) trip_left = 0;   /* a roll or a new hit ends the triplet */
     if (roll_now && !stretch_all) {
         if (roll_wait == 0) fire_roll();
         --roll_wait;
@@ -737,6 +753,14 @@ static JUNGLE_AUDIO_CODE void on_tick(void)
         trigger(s->slice, s->pitch, FULL, pitch_gate(s->pitch, s->stretch | ctl_stretch_hold | stretch_all, JUNGLE_TICKS), FULL, s->stretch);
         last_slice = s->slice;
         last_pitch = s->pitch;
+        if (s->triplet) {
+            trip_left = 2;
+            trip_wait = TRIPLET_TICKS;
+        }
+    } else if (trip_left && !--trip_wait) {
+        trigger(last_slice, last_pitch, FULL, TRIPLET_TICKS, FULL, 0);
+        --trip_left;
+        trip_wait = TRIPLET_TICKS;
     }
     view_roll = (int8_t)(roll_now ? roll_now - 1 : -1);
 
