@@ -267,7 +267,7 @@ static void candy_bank(void)
     unsigned i, n = breaks_count();
     jungle_candy_bank_clear();
     for (i = 0; i < n; i++)
-        jungle_candy_bank_add(break_at(i)->data, break_at(i)->frames);
+        jungle_candy_bank_add(break_at(i)->data, break_at(i)->frames, break_at(i)->shots);
 }
 
 static void prefs_take(struct prefs *p)
