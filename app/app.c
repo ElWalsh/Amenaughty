@@ -35,6 +35,31 @@ static uint32_t now_ticks(void) { return plat_ms() * (PLAT_TICKS_PER_US * 1000u)
 static uint32_t now_ticks(void) { return plat_ticks24(); }
 #endif
 
+/* USB channels 3-4: the break alone; 5-6: CANDY alone. At the level they have in the mix on 1-2. */
+static void usb_parts(uint32_t n, uint32_t master_q12)
+{
+#if FM1B_UAC_CH >= 6
+    const int32_t *brk, *candy;
+    unsigned max;
+    uint32_t off = 0, run, j, c;
+    jungle_stems(&brk, &candy, &max);
+    while (off < n && off < max) {
+        int16_t *p = plat_usb_ch(off, &run);
+        if (!p)
+            return;
+        for (j = 0; j < run && off < n && off < max; j++, off++, p += PLAT_USB_CH_STRIDE) {
+            int32_t v[4] = {brk[off], brk[off], candy[2u * off], candy[2u * off + 1u]};
+            for (c = 0; c < 4u; c++) {
+                int32_t x = mul_shr(v[c] << 7, (int32_t)master_q12, 12) >> 8;
+                p[c] = (int16_t)(x > 32767 ? 32767 : x < -32768 ? -32768 : x);
+            }
+        }
+    }
+#else
+    (void)n, (void)master_q12;
+#endif
+}
+
 void app_render(int32_t *lr, uint32_t n, uint32_t master_q12)
 {
     uint32_t i;
@@ -43,6 +68,7 @@ void app_render(int32_t *lr, uint32_t n, uint32_t master_q12)
     if (muted)
         return;
     jungle_render(lr, n, now_ticks() + HEARD_TICKS);
+    usb_parts(n, master_q12);
     for (i = 0; i < 2u * n; i++)
         lr[i] = mul_shr(lr[i], (int32_t)master_q12, 12);
 }
