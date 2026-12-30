@@ -7,7 +7,7 @@ tap PLAY
 wait 500
 spin SELECT 5
 spin K2 10
-spin K4 -8
+spin K4 8
 spin PRESET 1
 spin ALGO -3
 tap ENV
@@ -25,7 +25,7 @@ wait 900
 expect tempo 1700
 expect brk 1
 expect triplets 20
-expect filter 48
+expect candy 16
 expect transpose -3
 expect eq0 4
 expect seq 1
