@@ -6,7 +6,7 @@
  *   white keys (hold)  rolls and effects, last held wins     black keys 1-8  one-shot hits
  *   top three black keys (hold)  C# feedback at 75%, D# LO-FI at its most, F# an octave down: the knobs'
  *                                values again on release; the SEQ fill picks these too
- *   K1 VARIATION  K2 TRIPLETS  K3 WARP  K4 FILTER
+ *   K1 VARIATION  K2 TRIPLETS  K3 WARP  K4 CANDY
  *   PRESET the break (the built-in ones, then your own: user_breaks.c)  ALGORITHM transpose (down)
  *   SELECT tempo (1 BPM; SEL held: 0.1)  SEL + OCT- / OCT+ 0.1 BPM  OCT- / OCT+ halve / double tempo
  *   PLAY start/stop  REC freeze  SEQ fill  HOME straight break
@@ -117,7 +117,7 @@ void app_tick(void)
 enum { PAGE_MAIN, PAGE_EQ, PAGE_FX, PAGE_LINK };
 enum { Q_SWEEP = 14, Q_FLAT = 8 };       /* the DJ filter rings only while K4 turns */
 static struct {
-    unsigned tempo, rhythm, filter, warp, triplets, root, lofi, saturation, compression, brk;
+    unsigned tempo, rhythm, candy, filter, warp, triplets, root, lofi, saturation, compression, brk;
     int transpose, eq_db[4];
     uint8_t playing, frozen, auto_roll, page, fx_used, external, coasting, filter_q;
     uint8_t calm;                            /* the screen's flashes off (connections page: UI), kept */
@@ -222,7 +222,7 @@ static void select_break(unsigned i)
  * change while it stands still: a save silences the audio for tens of ms (the flash's erase), so never while playing */
 struct prefs {
     uint16_t tempo;
-    uint8_t brk, rhythm, filter, warp, triplets, root, lofi, saturation, compression, auto_roll;
+    uint8_t brk, rhythm, candy, warp, triplets, root, lofi, saturation, compression, auto_roll;
     int8_t transpose, eq_db[4];
     uint8_t flags;                           /* bit 0: the flashes off (2.0.x before it: 0, on) */
     /* (AMS1, the test builds before 2.1, ended here: the break by its place in the list alone) */
@@ -238,7 +238,7 @@ static void prefs_take(struct prefs *p)
 {
     unsigned k;
     p->tempo = (uint16_t)st.tempo;
-    p->brk = (uint8_t)st.brk, p->rhythm = (uint8_t)st.rhythm, p->filter = (uint8_t)st.filter;
+    p->brk = (uint8_t)st.brk, p->rhythm = (uint8_t)st.rhythm, p->candy = (uint8_t)st.candy;
     p->warp = (uint8_t)st.warp, p->triplets = (uint8_t)st.triplets, p->root = (uint8_t)st.root;
     p->lofi = (uint8_t)st.lofi, p->saturation = (uint8_t)st.saturation, p->compression = (uint8_t)st.compression;
     p->auto_roll = st.auto_roll, p->transpose = (int8_t)st.transpose, p->flags = st.calm ? 1u : 0u;
@@ -278,7 +278,7 @@ static void prefs_give(const struct prefs *p)   /* what the store held, each val
     unsigned k;
     st.tempo = (unsigned)clamp(p->tempo, JUNGLE_BPM_MIN_X10, JUNGLE_BPM_MAX_X10);
     st.brk = p->brk;
-    st.rhythm = (unsigned)clamp(p->rhythm, 0, 127), st.filter = (unsigned)clamp(p->filter, 0, 127);
+    st.rhythm = (unsigned)clamp(p->rhythm, 0, 127), st.candy = (unsigned)clamp(p->candy, 0, 127);
     st.warp = (unsigned)clamp(p->warp, 0, 127), st.triplets = (unsigned)clamp(p->triplets, 0, 127);
     st.root = p->root % 12u, st.lofi = (unsigned)clamp(p->lofi, 0, 127);
     st.saturation = (unsigned)clamp(p->saturation, 0, 127), st.compression = (unsigned)clamp(p->compression, 0, 127);
@@ -346,6 +346,7 @@ void app_init(void)
     jungle_tempo(st.tempo);
     jungle_variation(st.rhythm);
     jungle_filter(st.filter);
+    jungle_candy(st.candy);
     jungle_filter_resonance(st.filter_q);
     jungle_warp(st.warp);
     jungle_triplets(st.triplets);
@@ -476,11 +477,12 @@ static void buttons_input(uint32_t btn, uint32_t now)
     if (PRESSED(B_SEQ))
         jungle_auto_roll(st.auto_roll = !st.auto_roll);
     if (PRESSED(B_HOME)) {                   /* the plain break: no variation, warp or filter until K2-K4 turn again */
-        st.rhythm = st.warp = st.triplets = 0;
+        st.rhythm = st.warp = st.triplets = st.candy = 0;
         st.page = PAGE_MAIN;
         jungle_variation(0);
         jungle_warp(0);
         jungle_triplets(0);
+        jungle_candy(0);
         jungle_filter(st.filter = 64);
         jungle_filter_resonance(st.filter_q = Q_FLAT);
         jungle_straight();
@@ -558,15 +560,8 @@ static void encoders_input(uint32_t btn, uint32_t now)
             jungle_triplets(st.triplets = turn(st.triplets, e[EN_K2]));
         if (e[EN_K3])
             jungle_warp(st.warp = turn(st.warp, e[EN_K3]));
-        if (e[EN_K4]) {                      /* crossing the middle stops at open first */
-            int next = (int)turn(st.filter, e[EN_K4]);
-            if (((int)st.filter < 64 && next > 64) || ((int)st.filter > 64 && next < 64))
-                next = 64;
-            jungle_filter(st.filter = (unsigned)next);
-            st.filter_turned = now;
-            if (st.filter_q != Q_SWEEP)
-                jungle_filter_resonance(st.filter_q = Q_SWEEP);
-        }
+        if (e[EN_K4])
+            jungle_candy(st.candy = turn(st.candy, e[EN_K4]));
     }
     if (e[EN_ALGO]) {                        /* down only: pitched up sounded thin */
         st.transpose = clamp(st.transpose + e[EN_ALGO], -12, 0);
@@ -944,18 +939,8 @@ static void draw(void)
         value_note(64, 46, "TRIPLETS", t, st.triplets, 0, jungle_playing() && st.triplets != jungle_triplets_made() ? wait : 0);
         int_text((int32_t)st.warp, t);
         value_note(122, 46, "WARP", t, st.warp, 0, jungle_playing() && st.warp != made_warp ? wait : 0);
-        unsigned flt = (jungle_instant_active() & JUNGLE_FX_SWEEP) ? jungle_filter_now() : st.filter;   /* sweeping: live */
-        if (flt == 64)
-            t[0] = 0, text_cat(t, "OFF");
-        else {
-            unsigned hz = jungle_filter_hz(flt);
-            t[0] = 0;
-            text_cat(t, flt < 64 ? "LP" : "HP");
-            int_text((int32_t)(hz >= 1000u ? hz / 1000u : hz), t + 2);
-            if (hz >= 1000u)
-                text_cat(t, "K");
-        }
-        value(180, 46, "FILTER", t, flt, 1);
+        int_text((int32_t)st.candy, t);
+        value(180, 46, "CANDY", t, st.candy, 0);
     }
     if (st.lofi) {
         unsigned hz, bits;
@@ -1001,7 +986,7 @@ void app_host_reboot(void)                  /* the host's "reboot": RAM forgotte
 int app_expect(const char *what, int *got)
 {
     static const struct { const char *n; const void *v; int sign; } T[] = {
-        {"tempo", &st.tempo, 0}, {"brk", &st.brk, 0}, {"triplets", &st.triplets, 0}, {"filter", &st.filter, 0},
+        {"tempo", &st.tempo, 0}, {"brk", &st.brk, 0}, {"triplets", &st.triplets, 0}, {"filter", &st.filter, 0}, {"candy", &st.candy, 0},
         {"lofi", &st.lofi, 0}, {"warp", &st.warp, 0}, {"calm", &st.calm, 2}, {"playing", &st.playing, 2}, {"eq0", &st.eq_db[0], 1}, {"transpose", &st.transpose, 1}};
     unsigned i;
     if (!strcmp(what, "engine_playing")) {
