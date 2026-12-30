@@ -6,12 +6,12 @@
  *   white keys (hold)  rolls and effects, last held wins     black keys 1-8  one-shot hits
  *   top three black keys (hold)  C# feedback at 75%, D# LO-FI at its most, F# an octave down: the knobs'
  *                                values again on release; the SEQ fill picks these too
- *   K1 FEEDBACK  K2 VARIATION  K3 WARP  K4 FILTER            FX held + key   the feedback's root
+ *   K1 VARIATION  K2 TRIPLETS  K3 WARP  K4 FILTER
  *   PRESET the break (the built-in ones, then your own: user_breaks.c)  ALGORITHM transpose (down)
  *   SELECT tempo (1 BPM; SEL held: 0.1)  SEL + OCT- / OCT+ 0.1 BPM  OCT- / OCT+ halve / double tempo
  *   PLAY start/stop  REC freeze  SEQ fill  HOME straight break
  *   EDIT held: the audio's CPU load in the header
- *   ENV: EQ page (K1-K4: 100 Hz, 500 Hz, 2.5 kHz, 8 kHz)  FX tap: FX page (K1 saturation, K2 compression, K3 LO-FI)
+ *   ENV: EQ page (K1-K4: 100 Hz, 500 Hz, 2.5 kHz, 8 kHz)  FX tap: FX page (K1 saturation, K2 compression, K3 LO-FI); held: nothing for now
  *   MIDI clock: a Start or Continue from an input leads (EXT; PLAY and tempo rest); when its pulses stop without a
  *   Stop the break goes on at its tempo (EXT orange, NO CLOCK: ON; PLAY stops it) and rejoins them when they come
  *   back; on its own clock AMENITY sends Start, clock and Stop.
@@ -117,7 +117,7 @@ void app_tick(void)
 enum { PAGE_MAIN, PAGE_EQ, PAGE_FX, PAGE_LINK };
 enum { Q_SWEEP = 14, Q_FLAT = 8 };       /* the DJ filter rings only while K4 turns */
 static struct {
-    unsigned tempo, rhythm, filter, warp, feedback, root, lofi, saturation, compression, brk;
+    unsigned tempo, rhythm, filter, warp, triplets, root, lofi, saturation, compression, brk;
     int transpose, eq_db[4];
     uint8_t playing, frozen, auto_roll, page, fx_used, external, coasting, filter_q;
     uint8_t calm;                            /* the screen's flashes off (connections page: UI), kept */
@@ -222,7 +222,7 @@ static void select_break(unsigned i)
  * change while it stands still: a save silences the audio for tens of ms (the flash's erase), so never while playing */
 struct prefs {
     uint16_t tempo;
-    uint8_t brk, rhythm, filter, warp, feedback, root, lofi, saturation, compression, auto_roll;
+    uint8_t brk, rhythm, filter, warp, triplets, root, lofi, saturation, compression, auto_roll;
     int8_t transpose, eq_db[4];
     uint8_t flags;                           /* bit 0: the flashes off (2.0.x before it: 0, on) */
     /* (AMS1, the test builds before 2.1, ended here: the break by its place in the list alone) */
@@ -239,7 +239,7 @@ static void prefs_take(struct prefs *p)
     unsigned k;
     p->tempo = (uint16_t)st.tempo;
     p->brk = (uint8_t)st.brk, p->rhythm = (uint8_t)st.rhythm, p->filter = (uint8_t)st.filter;
-    p->warp = (uint8_t)st.warp, p->feedback = (uint8_t)st.feedback, p->root = (uint8_t)st.root;
+    p->warp = (uint8_t)st.warp, p->triplets = (uint8_t)st.triplets, p->root = (uint8_t)st.root;
     p->lofi = (uint8_t)st.lofi, p->saturation = (uint8_t)st.saturation, p->compression = (uint8_t)st.compression;
     p->auto_roll = st.auto_roll, p->transpose = (int8_t)st.transpose, p->flags = st.calm ? 1u : 0u;
     for (k = 0; k < 4u; k++)
@@ -279,7 +279,7 @@ static void prefs_give(const struct prefs *p)   /* what the store held, each val
     st.tempo = (unsigned)clamp(p->tempo, JUNGLE_BPM_MIN_X10, JUNGLE_BPM_MAX_X10);
     st.brk = p->brk;
     st.rhythm = (unsigned)clamp(p->rhythm, 0, 127), st.filter = (unsigned)clamp(p->filter, 0, 127);
-    st.warp = (unsigned)clamp(p->warp, 0, 127), st.feedback = (unsigned)clamp(p->feedback, 0, 127);
+    st.warp = (unsigned)clamp(p->warp, 0, 127), st.triplets = (unsigned)clamp(p->triplets, 0, 127);
     st.root = p->root % 12u, st.lofi = (unsigned)clamp(p->lofi, 0, 127);
     st.saturation = (unsigned)clamp(p->saturation, 0, 127), st.compression = (unsigned)clamp(p->compression, 0, 127);
     st.auto_roll = p->auto_roll ? 1u : 0u, st.transpose = clamp(p->transpose, -12, 0);
@@ -348,7 +348,7 @@ void app_init(void)
     jungle_filter(st.filter);
     jungle_filter_resonance(st.filter_q);
     jungle_warp(st.warp);
-    jungle_feedback(st.feedback);
+    jungle_triplets(st.triplets);
     jungle_feedback_note(st.root);
     jungle_lofi(st.lofi);
     jungle_pitch(st.transpose);
@@ -413,17 +413,6 @@ static void link_enter(void)
 static void keys_input(uint32_t keys, uint32_t btn)
 {
     uint32_t down = keys & ~ui.keys, up = ui.keys & ~keys, i;
-    if (btn >> B_FX & 1u) {                  /* FX held: a key sets the feedback's root */
-        for (i = 0; i < NKEYS; i++)
-            if (down >> i & 1u) {
-                st.root = (5u + i) % 12u;    /* key 0 is F3 */
-                jungle_feedback_note(st.root);
-                app_say("FEEDBACK ROOT", NOTE_NAME[st.root]);
-            }
-        if (down)
-            st.fx_used = 1;                  /* FX was a modifier, not a tap */
-        down = 0;
-    }
     for (i = 0; i < 16u; i++) {              /* rolls: the last white key held wins, a release hands back */
         uint32_t bit = 1u << WHITE[i], k, n = 0;
         if (up & bit) {
@@ -449,8 +438,7 @@ static void keys_input(uint32_t keys, uint32_t btn)
     }
     {                                        /* the top three black keys: instant effects while held */
         uint32_t mask = 0;
-        if (!(btn >> B_FX & 1u))
-            for (i = 0; i < 3u; i++)
+        for (i = 0; i < 3u; i++)
                 if (keys >> BLACK[8u + i] & 1u)
                     mask |= 1u << i;
         jungle_instant(mask);
@@ -467,9 +455,7 @@ static void buttons_input(uint32_t btn, uint32_t now)
         st.page = st.page == PAGE_LINK ? PAGE_MAIN : PAGE_LINK;
     if (PRESSED(B_SAVE) && st.page == PAGE_LINK)             /* enter: the row's action */
         link_enter();
-    if (PRESSED(B_FX))
-        st.fx_used = 0;
-    if ((released >> B_FX & 1u) && !st.fx_used)
+    if (released >> B_FX & 1u)
         st.page = st.page == PAGE_FX ? PAGE_MAIN : PAGE_FX;
     if (PRESSED(B_ENV))
         st.page = st.page == PAGE_EQ ? PAGE_MAIN : PAGE_EQ;
@@ -490,10 +476,11 @@ static void buttons_input(uint32_t btn, uint32_t now)
     if (PRESSED(B_SEQ))
         jungle_auto_roll(st.auto_roll = !st.auto_roll);
     if (PRESSED(B_HOME)) {                   /* the plain break: no variation, warp or filter until K2-K4 turn again */
-        st.rhythm = st.warp = 0;
+        st.rhythm = st.warp = st.triplets = 0;
         st.page = PAGE_MAIN;
         jungle_variation(0);
         jungle_warp(0);
+        jungle_triplets(0);
         jungle_filter(st.filter = 64);
         jungle_filter_resonance(st.filter_q = Q_FLAT);
         jungle_straight();
@@ -555,9 +542,9 @@ static void encoders_input(uint32_t btn, uint32_t now)
             jungle_lofi(st.lofi = turn(st.lofi, e[EN_K3]));
     } else {
         if (e[EN_K1])
-            jungle_feedback(st.feedback = turn(st.feedback, e[EN_K1]));
+            jungle_variation(st.rhythm = turn(st.rhythm, e[EN_K1]));
         if (e[EN_K2])
-            jungle_variation(st.rhythm = turn(st.rhythm, e[EN_K2]));
+            jungle_triplets(st.triplets = turn(st.triplets, e[EN_K2]));
         if (e[EN_K3])
             jungle_warp(st.warp = turn(st.warp, e[EN_K3]));
         if (e[EN_K4]) {                      /* crossing the middle stops at open first */
@@ -590,6 +577,8 @@ static void clock_follow(uint32_t now)
         return;
     if (st.playing)
         jungle_play(st.playing = 0);
+    if (!locked)                              /* no pulse timed yet: keep the tempo, not the lowest */
+        return;
     if (locked + 1u >= st.tempo && locked <= st.tempo + 1u) {
         if (locked == st.tempo)
             st.clock_near = now;
@@ -634,10 +623,6 @@ static void lights(void)
     for (i = 0; i < 3u; i++)
         if (jungle_instant_active() >> i & 1u)
             mid |= 1u << BLACK[8u + i];
-    if (ui.btn >> B_FX & 1u)                 /* FX held: the keys of the feedback's root */
-        for (i = 0; i < NKEYS; i++)
-            if ((5u + i) % 12u == st.root)
-                keys |= 1u << i;
     plat_play_red(roll >= 0 || jungle_instant_active());   /* red while an effect sounds, held or from a fill */
     plat_glow(1);
     plat_leds(btn, keys);
@@ -938,16 +923,14 @@ static void draw(void)
             t[0] = 0, text_cat(t, "OFF");
         value(122, 46, "LO-FI", t, st.lofi, 0);
     } else {
-        int_text((int32_t)((st.feedback * 100u + 63u) / 127u), t);
-        text_cat(t, "%");
-        value(6, 46, "FEEDBACK", t, st.feedback, 0);
-        cv_text(6 + text_w(&FONT_M, t) + 4, 59, &FONT_XS, NOTE_NAME[st.root], C_GRAY);
         /* turned since the pattern playing was made: it takes the new value from the next one */
         unsigned made_rhythm, made_warp;
         const char *wait = st.frozen ? "FROZEN" : "NEXT";
         jungle_pattern_made(&made_rhythm, &made_warp);
         int_text((int32_t)st.rhythm, t);
-        value_note(64, 46, "VARIATION", t, st.rhythm, 0, jungle_playing() && st.rhythm != made_rhythm ? wait : 0);
+        value_note(6, 46, "VARIATION", t, st.rhythm, 0, jungle_playing() && st.rhythm != made_rhythm ? wait : 0);
+        int_text((int32_t)st.triplets, t);
+        value_note(64, 46, "TRIPLETS", t, st.triplets, 0, jungle_playing() && st.triplets != jungle_triplets_made() ? wait : 0);
         int_text((int32_t)st.warp, t);
         value_note(122, 46, "WARP", t, st.warp, 0, jungle_playing() && st.warp != made_warp ? wait : 0);
         unsigned flt = (jungle_instant_active() & JUNGLE_FX_SWEEP) ? jungle_filter_now() : st.filter;   /* sweeping: live */
@@ -995,7 +978,7 @@ static void draw(void)
 void app_host_reboot(void)                  /* the host's "reboot": RAM forgotten as on a power-on (the store kept) */
 {
     unsigned k;
-    st.tempo = 1600, st.rhythm = st.warp = st.feedback = st.lofi = st.saturation = st.compression = st.brk = 0;
+    st.tempo = 1600, st.rhythm = st.warp = st.triplets = st.lofi = st.saturation = st.compression = st.brk = 0;
     st.filter = 64, st.root = 4, st.filter_q = Q_FLAT, st.transpose = 0;
     st.playing = st.frozen = st.auto_roll = st.page = st.external = st.coasting = st.calm = 0;
     for (k = 0; k < 4u; k++)
@@ -1007,7 +990,7 @@ void app_host_reboot(void)                  /* the host's "reboot": RAM forgotte
 int app_expect(const char *what, int *got)
 {
     static const struct { const char *n; const void *v; int sign; } T[] = {
-        {"tempo", &st.tempo, 0}, {"brk", &st.brk, 0}, {"feedback", &st.feedback, 0}, {"filter", &st.filter, 0},
+        {"tempo", &st.tempo, 0}, {"brk", &st.brk, 0}, {"triplets", &st.triplets, 0}, {"filter", &st.filter, 0},
         {"lofi", &st.lofi, 0}, {"warp", &st.warp, 0}, {"calm", &st.calm, 2}, {"playing", &st.playing, 2}, {"eq0", &st.eq_db[0], 1}, {"transpose", &st.transpose, 1}};
     unsigned i;
     if (!strcmp(what, "engine_playing")) {
