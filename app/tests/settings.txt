@@ -6,7 +6,7 @@ expect store_writes 0
 tap PLAY
 wait 500
 spin SELECT 5
-spin K1 10
+spin K2 10
 spin K4 -8
 spin PRESET 1
 spin ALGO -3
@@ -24,7 +24,7 @@ reboot
 wait 900
 expect tempo 1700
 expect brk 1
-expect feedback 20
+expect triplets 20
 expect filter 48
 expect transpose -3
 expect eq0 4
@@ -39,4 +39,4 @@ expect store_writes 2
 reboot
 wait 900
 expect lofi 0
-expect feedback 20
+expect triplets 20
