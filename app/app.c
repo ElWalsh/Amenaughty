@@ -11,7 +11,7 @@
  *   SELECT tempo (1 BPM; SEL held: 0.1)  SEL + OCT- / OCT+ 0.1 BPM  OCT- / OCT+ halve / double tempo
  *   PLAY start/stop  REC freeze  SEQ fill  HOME straight break
  *   EDIT held: the audio's CPU load in the header
- *   ENV: EQ page (K1-K4: 100 Hz, 500 Hz, 2.5 kHz, 8 kHz)  FX tap: FX page (K1 saturation, K2 compression, K3 LO-FI); held: nothing for now
+ *   ENV: EQ page (K1-K4: 100 Hz, 500 Hz, 2.5 kHz, 8 kHz)  FX tap: FX page (K1 saturation, K2 compression, K3 limiter, K4 transients); held: nothing for now
  *   MIDI clock: a Start or Continue from an input leads (EXT; PLAY and tempo rest); when its pulses stop without a
  *   Stop the break goes on at its tempo (EXT orange, NO CLOCK: ON; PLAY stops it) and rejoins them when they come
  *   back; on its own clock AMENITY sends Start, clock and Stop.
@@ -117,7 +117,7 @@ void app_tick(void)
 enum { PAGE_MAIN, PAGE_EQ, PAGE_FX, PAGE_LINK };
 enum { Q_SWEEP = 14, Q_FLAT = 8 };       /* the DJ filter rings only while K4 turns */
 static struct {
-    unsigned tempo, rhythm, candy, filter, warp, triplets, root, lofi, saturation, compression, brk;
+    unsigned tempo, rhythm, candy, limiter, transients, filter, warp, triplets, root, lofi, saturation, compression, brk;
     int transpose, eq_db[4];
     uint8_t playing, frozen, auto_roll, page, fx_used, external, coasting, filter_q;
     uint8_t calm;                            /* the screen's flashes off (connections page: UI), kept */
@@ -222,17 +222,27 @@ static void select_break(unsigned i)
  * change while it stands still: a save silences the audio for tens of ms (the flash's erase), so never while playing */
 struct prefs {
     uint16_t tempo;
-    uint8_t brk, rhythm, candy, warp, triplets, root, lofi, saturation, compression, auto_roll;
+    uint8_t brk, rhythm, candy, warp, triplets, root, limiter, saturation, compression, auto_roll;
     int8_t transpose, eq_db[4];
     uint8_t flags;                           /* bit 0: the flashes off (2.0.x before it: 0, on) */
     /* (AMS1, the test builds before 2.1, ended here: the break by its place in the list alone) */
     char brk_name[12];                       /* the break by its name (NUL-padded), found again at boot wherever it */
-    uint8_t brk_own, spare;                  /* is now; brk_own: one of your own (not a built-in one of that name) */
+    uint8_t brk_own, transients;                  /* is now; brk_own: one of your own (not a built-in one of that name) */
 };
 _Static_assert(sizeof(struct prefs) == 32u, "struct prefs: no padding (compared byte by byte)");
 static int settings_save(void);
+static void candy_bank(void);
 
 #include "user_breaks.c"
+
+/* every break there is, for CANDY to take from */
+static void candy_bank(void)
+{
+    unsigned i, n = breaks_count();
+    jungle_candy_bank_clear();
+    for (i = 0; i < n; i++)
+        jungle_candy_bank_add(break_at(i)->data, break_at(i)->frames);
+}
 
 static void prefs_take(struct prefs *p)
 {
@@ -240,7 +250,7 @@ static void prefs_take(struct prefs *p)
     p->tempo = (uint16_t)st.tempo;
     p->brk = (uint8_t)st.brk, p->rhythm = (uint8_t)st.rhythm, p->candy = (uint8_t)st.candy;
     p->warp = (uint8_t)st.warp, p->triplets = (uint8_t)st.triplets, p->root = (uint8_t)st.root;
-    p->lofi = (uint8_t)st.lofi, p->saturation = (uint8_t)st.saturation, p->compression = (uint8_t)st.compression;
+    p->limiter = (uint8_t)st.limiter, p->transients = (uint8_t)st.transients, p->saturation = (uint8_t)st.saturation, p->compression = (uint8_t)st.compression;
     p->auto_roll = st.auto_roll, p->transpose = (int8_t)st.transpose, p->flags = st.calm ? 1u : 0u;
     for (k = 0; k < 4u; k++)
         p->eq_db[k] = (int8_t)st.eq_db[k];
@@ -252,7 +262,6 @@ static void prefs_take(struct prefs *p)
         for (k = 0; k + 1u < sizeof p->brk_name && n[k]; k++)
             p->brk_name[k] = n[k];
         p->brk_own = st.brk >= jungle_breaks() ? 1u : 0u;
-        p->spare = 0;
     }
 }
 /* the break the settings name, where it is in the list now: by its name and kind (AMS2), else by its place (AMS1);
@@ -280,7 +289,8 @@ static void prefs_give(const struct prefs *p)   /* what the store held, each val
     st.brk = p->brk;
     st.rhythm = (unsigned)clamp(p->rhythm, 0, 127), st.candy = (unsigned)clamp(p->candy, 0, 127);
     st.warp = (unsigned)clamp(p->warp, 0, 127), st.triplets = (unsigned)clamp(p->triplets, 0, 127);
-    st.root = p->root % 12u, st.lofi = (unsigned)clamp(p->lofi, 0, 127);
+    st.root = p->root % 12u, st.limiter = (unsigned)clamp(p->limiter, 0, 127);
+    st.transients = (unsigned)clamp(p->transients, 0, 127);
     st.saturation = (unsigned)clamp(p->saturation, 0, 127), st.compression = (unsigned)clamp(p->compression, 0, 127);
     st.auto_roll = p->auto_roll ? 1u : 0u, st.transpose = clamp(p->transpose, -12, 0);
     st.calm = p->flags & 1u;
@@ -337,11 +347,14 @@ void app_init(void)
         st.brk = prefs_break(&user_order.prefs, prefs_loaded == 2);
     }
     select_break(st.brk < breaks_count() ? st.brk : 0u);
+    candy_bank();
     prefs_take(&user_order.prefs);          /* what is in the store now (a 2.0.0 store: saved at the first change) */
     for (k = 0; k < 4u; k++)
         jungle_eq(k, st.eq_db[k]);
     jungle_saturation(st.saturation);
     jungle_compression(st.compression);
+    jungle_limiter(st.limiter);
+    jungle_transients(st.transients);
     jungle_auto_roll(st.auto_roll);
     jungle_tempo(st.tempo);
     jungle_variation(st.rhythm);
@@ -477,12 +490,14 @@ static void buttons_input(uint32_t btn, uint32_t now)
     if (PRESSED(B_SEQ))
         jungle_auto_roll(st.auto_roll = !st.auto_roll);
     if (PRESSED(B_HOME)) {                   /* the plain break: no variation, warp or filter until K2-K4 turn again */
-        st.rhythm = st.warp = st.triplets = st.candy = 0;
+        st.rhythm = st.warp = st.triplets = st.candy = st.limiter = st.transients = 0;
         st.page = PAGE_MAIN;
         jungle_variation(0);
         jungle_warp(0);
         jungle_triplets(0);
         jungle_candy(0);
+        jungle_limiter(0);
+        jungle_transients(0);
         jungle_filter(st.filter = 64);
         jungle_filter_resonance(st.filter_q = Q_FLAT);
         jungle_straight();
@@ -552,7 +567,9 @@ static void encoders_input(uint32_t btn, uint32_t now)
         if (e[EN_K2])
             jungle_compression(st.compression = turn(st.compression, e[EN_K2]));
         if (e[EN_K3])
-            jungle_lofi(st.lofi = turn(st.lofi, e[EN_K3]));
+            jungle_limiter(st.limiter = turn(st.limiter, e[EN_K3]));
+        if (e[EN_K4])
+            jungle_transients(st.transients = turn(st.transients, e[EN_K4]));
     } else {
         if (e[EN_K1])
             jungle_variation(st.rhythm = turn(st.rhythm, e[EN_K1]));
@@ -920,14 +937,10 @@ static void draw(void)
         value(6, 46, "SATURATE", t, st.saturation, 0);
         int_text((int32_t)st.compression, t);
         value(64, 46, "COMPRESS", t, st.compression, 0);
-        if (st.lofi) {                       /* LO-FI: its rate in kHz */
-            unsigned hz, bits;
-            jungle_lofi_view(st.lofi, &hz, &bits);
-            int_text((int32_t)((hz + 500u) / 1000u), t);
-            text_cat(t, "K");
-        } else
-            t[0] = 0, text_cat(t, "OFF");
-        value(122, 46, "LO-FI", t, st.lofi, 0);
+        int_text((int32_t)st.limiter, t);
+        value(122, 46, "LIMIT", t, st.limiter, 0);
+        int_text((int32_t)st.transients, t);
+        value(180, 46, "TRANSIENT", t, st.transients, 0);
     } else {
         /* turned since the pattern playing was made: it takes the new value from the next one */
         unsigned made_rhythm, made_warp;
@@ -986,7 +999,7 @@ void app_host_reboot(void)                  /* the host's "reboot": RAM forgotte
 int app_expect(const char *what, int *got)
 {
     static const struct { const char *n; const void *v; int sign; } T[] = {
-        {"tempo", &st.tempo, 0}, {"brk", &st.brk, 0}, {"triplets", &st.triplets, 0}, {"filter", &st.filter, 0}, {"candy", &st.candy, 0},
+        {"tempo", &st.tempo, 0}, {"brk", &st.brk, 0}, {"triplets", &st.triplets, 0}, {"filter", &st.filter, 0}, {"candy", &st.candy, 0}, {"limiter", &st.limiter, 0}, {"transients", &st.transients, 0},
         {"lofi", &st.lofi, 0}, {"warp", &st.warp, 0}, {"calm", &st.calm, 2}, {"playing", &st.playing, 2}, {"eq0", &st.eq_db[0], 1}, {"transpose", &st.transpose, 1}};
     unsigned i;
     if (!strcmp(what, "engine_playing")) {

@@ -68,7 +68,7 @@ static void order_load(void)
     if (n == (int)SETTINGS1_SIZE && user_order.magic == SETTINGS1_MAGIC && order_valid(user_order.order)) {
         for (i = 0; i < sizeof user_order.prefs.brk_name; i++)   /* (what AMS1 did not have) */
             user_order.prefs.brk_name[i] = 0;
-        user_order.prefs.brk_own = user_order.prefs.spare = 0;
+        user_order.prefs.brk_own = user_order.prefs.transients = 0;
         prefs_loaded = 1;
         return;
     }
@@ -193,6 +193,7 @@ static void user_unbind(unsigned slot)
     if (user[slot].data && break_at(st.brk) == &user[slot])
         select_break(0);
     user[slot].data = 0;
+    candy_bank();
 }
 
 static uint32_t user_write(const uint8_t *b, uint32_t n)
@@ -237,6 +238,7 @@ static uint32_t user_write(const uint8_t *b, uint32_t n)
     if (plat_data_write(off, &h, sizeof h))   /* the head last: now the slot holds the break */
         return ST_FLASH;
     user_scan();
+    candy_bank();
     return ST_DONE;
 }
 
@@ -305,6 +307,7 @@ void app_usb_cmd(const uint8_t *d, uint32_t n)
             user_unbind(b[0]);                 /* (the deleted one chosen: the Amen) */
             rc = plat_data_erase(USER_BASE + b[0] * USER_SLOT) ? ST_FLASH : ST_DONE;
             user_scan();
+            candy_bank();
             if (chosen && chosen != &user[b[0]])
                 user_reindex(chosen);          /* the breaks after it moved up a place: the chosen one stays */
             if (!rc)
