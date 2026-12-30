@@ -490,14 +490,12 @@ static void buttons_input(uint32_t btn, uint32_t now)
     if (PRESSED(B_SEQ))
         jungle_auto_roll(st.auto_roll = !st.auto_roll);
     if (PRESSED(B_HOME)) {                   /* the plain break: no variation, warp or filter until K2-K4 turn again */
-        st.rhythm = st.warp = st.triplets = st.candy = st.limiter = st.transients = 0;
+        st.rhythm = st.warp = st.triplets = st.candy = 0;
         st.page = PAGE_MAIN;
         jungle_variation(0);
         jungle_warp(0);
         jungle_triplets(0);
         jungle_candy(0);
-        jungle_limiter(0);
-        jungle_transients(0);
         jungle_filter(st.filter = 64);
         jungle_filter_resonance(st.filter_q = Q_FLAT);
         jungle_straight();
@@ -987,7 +985,7 @@ static void draw(void)
 void app_host_reboot(void)                  /* the host's "reboot": RAM forgotten as on a power-on (the store kept) */
 {
     unsigned k;
-    st.tempo = 1600, st.rhythm = st.warp = st.triplets = st.lofi = st.saturation = st.compression = st.brk = 0;
+    st.tempo = 1600, st.rhythm = st.warp = st.triplets = st.candy = st.lofi = st.saturation = st.compression = st.limiter = st.transients = st.brk = 0;
     st.filter = 64, st.root = 4, st.filter_q = Q_FLAT, st.transpose = 0;
     st.playing = st.frozen = st.auto_roll = st.page = st.external = st.coasting = st.calm = 0;
     for (k = 0; k < 4u; k++)
