@@ -4,7 +4,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>AMENITY breaks</title>
+<title>Amenaughty breaks</title>
 <style>
   :root { --bg: #0b0d10; --panel: #15191e; --line: #262c33; --text: #e8ecef; --dim: #8a949e; --cyan: #3cc8eb;
           --green: #50dc78; --amber: #f0962a; --red: #eb3c32; }
@@ -52,9 +52,9 @@
 </head>
 <body>
 <main>
-  <h1><span>AMENITY</span> breaks</h1>
+  <h1><span>Amenaughty</span> breaks</h1>
   <p>Put your own breaks on your FM-1: four slots, after the built-in ones on PRESET. Chrome or Edge, with the
-     FM-1 connected by USB and running AMENITY 2 or later.</p>
+     FM-1 connected by USB and running Amenaughty.</p>
 
   <section>
     <h2>FM-1</h2>
@@ -64,7 +64,7 @@
   <section>
     <h2>Your breaks</h2>
     <p>Drop a file of <strong>exactly one, two, four or eight bars</strong> on a slot (starting on the first beat,
-       ending where the next bar would begin). AMENITY plays two bars: one bar is played twice, of four or eight the
+       ending where the next bar would begin). Amenaughty plays two bars: one bar is played twice, of four or eight the
        first two are used. Drag a slot by its handle to change the order PRESET plays
        them in.</p>
     <div id="slots"><p class="empty">Connect to see them.</p></div>
@@ -90,15 +90,15 @@
 
   <section>
     <h2>Good to know</h2>
-    <p>Stop AMENITY (and any external MIDI clock) before you send, delete or reorder: writing to its memory pauses
-       the sound for a moment. Your breaks stay when you update AMENITY; installing another firmware may remove them.</p>
+    <p>Stop Amenaughty (and any external MIDI clock) before you send, delete or reorder: writing to its memory pauses
+       the sound for a moment. Your breaks stay when you update Amenaughty; installing another firmware may remove them.</p>
     <p>Each break is made as loud as the built-in ones (its peaks limited when it is raised) and its one-shots on
        the black keys are picked from it: kick, snare, hi-hat and ride. A break over 3 seconds (two bars slower
        than 160 BPM) is stored at a lower rate so that it fits its slot.</p>
     <p>Only use audio you are allowed to use. What you put on your FM-1 stays on your FM-1: nothing is uploaded
        anywhere, everything happens in this page.</p>
   </section>
-  <p style="margin-top:20px"><small>AMENITY by Presethead · GPL-3.0 · the SEA codec by Dani Biró (MIT)</small></p>
+  <p style="margin-top:20px"><small>Amenaughty, based on Amenity by Presethead · GPL-3.0 · the SEA codec by Dani Biró (MIT)</small></p>
 </main>
 
 <script type="module">
@@ -175,7 +175,7 @@ function showSlots() {
 async function refresh() {
   have = await fm1.list();
   showSlots();
-  state(have.busy ? 'Connected. AMENITY is playing: stop it to send, delete or reorder.' : 'Connected.', have.busy ? 'warn' : 'ok');
+  state(have.busy ? 'Connected. Amenaughty is playing: stop it to send, delete or reorder.' : 'Connected.', have.busy ? 'warn' : 'ok');
 }
 
 $('connect').onclick = async () => {

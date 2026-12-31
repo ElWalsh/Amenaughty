@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// AMENITY's breaks over Web MIDI (Chrome, Edge): the commands of app/user_breaks.c in the update's SysEx framing,
+// Amenaughty's breaks over Web MIDI (Chrome, Edge): the commands of app/user_breaks.c in the update's SysEx framing,
 // F0 pack7(00 59 cmd len24 body ~sum) F7; for WRITE the FM-1 reads the break from us with read requests (cmd 0x30),
 // 512 bytes at a time, as an update does. tools/jungle/fm1_breaks.py is the same from the command line.
 
 const CMD_LIST = 0x60, CMD_WRITE = 0x61, CMD_DELETE = 0x62, CMD_ORDER = 0x63, READ = 0x30;
-export const STATUS = ['done', 'bad request', 'AMENITY is playing or following a clock: stop it first',
+export const STATUS = ['done', 'bad request', 'Amenaughty is playing or following a clock: stop it first',
   'the transfer stopped', 'writing the flash failed', 'the check after writing failed'];
 
 function pack7(bytes) {
@@ -42,15 +42,15 @@ function response(addr, data, flags) {
 const le32 = (v) => [v & 0xff, (v >> 8) & 0xff, (v >> 16) & 0xff, (v >>> 24) & 0xff];
 
 export class Amenity {
-  // -> an Amenity on the first MIDI port pair named AMENITY, or throws
+  // -> an Amenity on the first MIDI port pair named Amenaughty, or throws
   static async connect() {
     if (!navigator.requestMIDIAccess) throw new Error('this browser has no Web MIDI: use Chrome or Edge');
     const access = await navigator.requestMIDIAccess({ sysex: true });
     const input = [...access.inputs.values()].find(p => /amenity/i.test(p.name));
     const output = [...access.outputs.values()].find(p => /amenity/i.test(p.name));
-    if (!input || !output) throw new Error('no FM-1 running AMENITY on USB (connect it, close other MIDI apps)');
+    if (!input || !output) throw new Error('no FM-1 running Amenaughty on USB (connect it, close other MIDI apps)');
     const a = new Amenity(input, output);
-    await a.list();                                   // it answers: AMENITY with own breaks
+    await a.list();                                   // it answers: Amenaughty with own breaks
     return a;
   }
   constructor(input, output) {
@@ -70,7 +70,7 @@ export class Amenity {
     return new Promise((resolve, reject) => {
       let timer;
       const arm = () => { clearTimeout(timer); timer = setTimeout(() => { this.waiting = null; reject(new Error(
-        'the FM-1 did not answer: is it running AMENITY 2 or later, and nothing else (another tab) using it?')); }, timeout); };
+        'the FM-1 did not answer: is it running Amenaughty, and nothing else (another tab) using it?')); }, timeout); };
       this.waiting = u => {
         arm();
         if (u[2] === READ && u.length === 15 && data) {
