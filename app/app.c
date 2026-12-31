@@ -6,12 +6,12 @@
  *   white keys (hold)  rolls and effects, last held wins     black keys 1-8  one-shot hits
  *   top three black keys (hold)  C# feedback at 75%, D# LO-FI at its most, F# an octave down: the knobs'
  *                                values again on release; the SEQ fill picks these too
- *   K1 VARIATION  K2 (free)  K3 WARP  K4 CANDY
+ *   K1 VARIATION  K2 WARP  K3 CANDY  K4 KICK
  *   PRESET the break (the built-in ones, then your own: user_breaks.c)  ALGORITHM transpose (down)
  *   SELECT tempo (1 BPM; SEL held: 0.1)  SEL + OCT- / OCT+ 0.1 BPM  OCT- / OCT+ halve / double tempo
  *   PLAY start/stop  REC freeze  SEQ fill  HOME straight break
  *   EDIT held: the audio's CPU load in the header
- *   ENV: EQ page (K1-K4: 100 Hz, 500 Hz, 2.5 kHz, 8 kHz)  FX tap: FX page (K1 saturation, K2 compression, K3 limiter, K4 transients); held: nothing for now
+ *   ENV: EQ page (K1-K4: 100 Hz, 500 Hz, 2.5 kHz, 8 kHz)  FX tap: FX page (K1 saturation, K2 compression, K3 kick volume, K4 transients); held: nothing for now
  *   MIDI clock: a Start or Continue from an input leads (EXT; PLAY and tempo rest); when its pulses stop without a
  *   Stop the break goes on at its tempo (EXT orange, NO CLOCK: ON; PLAY stops it) and rejoins them when they come
  *   back; on its own clock AMENITY sends Start, clock and Stop.
@@ -143,12 +143,12 @@ void app_tick(void)
 enum { PAGE_MAIN, PAGE_EQ, PAGE_FX, PAGE_LINK, PAGE_SAVE };
 enum { Q_SWEEP = 14, Q_FLAT = 8 };       /* the DJ filter rings only while K4 turns */
 static struct {
-    unsigned tempo, rhythm, candy, limiter, transients, filter, warp, triplets, root, lofi, saturation, compression, brk;
+    unsigned tempo, rhythm, candy, kick, kick_vol, limiter, transients, filter, warp, triplets, root, lofi, saturation, compression, brk;
     int transpose, eq_db[4];
     uint8_t playing, frozen, auto_roll, page, fx_used, external, coasting, filter_q;
     uint8_t calm;                            /* the screen's flashes off (connections page: UI), kept */
     uint32_t filter_turned, filter_q_step, clock_near;
-} st = {.tempo = 1600, .filter = 64, .root = 4, .filter_q = Q_FLAT};
+} st = {.tempo = 1600, .kick_vol = 100, .filter = 64, .root = 4, .filter_q = Q_FLAT};
 
 static const uint8_t WHITE[16] = PLAT_WHITE_KEYS, BLACK[11] = PLAT_BLACK_KEYS;
 static const char *const ROLL_NAME[16] = {
@@ -277,9 +277,9 @@ static void prefs_take(struct prefs *p)
     unsigned k;
     p->tempo = (uint16_t)st.tempo;
     p->brk = (uint8_t)st.brk, p->rhythm = (uint8_t)st.rhythm, p->candy = (uint8_t)st.candy;
-    p->warp = (uint8_t)st.warp, p->triplets = (uint8_t)st.triplets, p->root = (uint8_t)st.root;
-    p->limiter = (uint8_t)st.limiter, p->transients = (uint8_t)st.transients, p->saturation = (uint8_t)st.saturation, p->compression = (uint8_t)st.compression;
-    p->auto_roll = st.auto_roll, p->transpose = (int8_t)st.transpose, p->flags = st.calm ? 1u : 0u;
+    p->warp = (uint8_t)st.warp, p->triplets = (uint8_t)st.kick, p->root = (uint8_t)st.root;
+    p->limiter = (uint8_t)(127u - st.kick_vol), p->transients = (uint8_t)st.transients, p->saturation = (uint8_t)st.saturation, p->compression = (uint8_t)st.compression;
+    p->auto_roll = st.auto_roll, p->transpose = (int8_t)st.transpose, p->flags = (uint8_t)((st.calm ? 1u : 0u) | 2u);   /* 2: these two bytes are the kick's */
     for (k = 0; k < 4u; k++)
         p->eq_db[k] = (int8_t)st.eq_db[k];
     {
@@ -316,8 +316,8 @@ static void prefs_give(const struct prefs *p)   /* what the store held, each val
     st.tempo = (unsigned)clamp(p->tempo, JUNGLE_BPM_MIN_X10, JUNGLE_BPM_MAX_X10);
     st.brk = p->brk;
     st.rhythm = (unsigned)clamp(p->rhythm, 0, 127), st.candy = (unsigned)clamp(p->candy, 0, 127);
-    st.warp = (unsigned)clamp(p->warp, 0, 127), st.triplets = (unsigned)clamp(p->triplets, 0, 127);
-    st.root = p->root % 12u, st.limiter = (unsigned)clamp(p->limiter, 0, 127);
+    st.warp = (unsigned)clamp(p->warp, 0, 127), st.kick = p->flags & 2u ? (unsigned)clamp(p->triplets, 0, 127) : 0u;
+    st.root = p->root % 12u, st.kick_vol = p->flags & 2u ? 127u - (unsigned)clamp(p->limiter, 0, 127) : 100u;
     st.transients = (unsigned)clamp(p->transients, 0, 127);
     st.saturation = (unsigned)clamp(p->saturation, 0, 127), st.compression = (unsigned)clamp(p->compression, 0, 127);
     st.auto_roll = p->auto_roll ? 1u : 0u, st.transpose = clamp(p->transpose, -12, 0);
@@ -374,7 +374,8 @@ static void apply_all(void)                    /* every setting, to the engine *
         jungle_eq(k, st.eq_db[k]);
     jungle_saturation(st.saturation);
     jungle_compression(st.compression);
-    jungle_limiter(st.limiter);
+    jungle_kick(st.kick);
+    jungle_kick_volume(st.kick_vol);
     jungle_transients(st.transients);
     jungle_auto_roll(st.auto_roll);
     if (!st.external)
@@ -384,7 +385,6 @@ static void apply_all(void)                    /* every setting, to the engine *
     jungle_candy(st.candy);
     jungle_filter_resonance(st.filter_q);
     jungle_warp(st.warp);
-    jungle_triplets(st.triplets);
     jungle_feedback_note(st.root);
     jungle_lofi(st.lofi);
     jungle_pitch(st.transpose);
@@ -651,11 +651,11 @@ static void buttons_input(uint32_t btn, uint32_t now)
     if (PRESSED(B_HOME) && st.page != PAGE_MAIN) {   /* from another page: just back to the home screen */
         st.page = PAGE_MAIN;
     } else if (PRESSED(B_HOME)) {            /* the plain break: no variation, warp or filter until K2-K4 turn again */
-        st.rhythm = st.warp = st.triplets = st.candy = 0;
+        st.rhythm = st.warp = st.candy = st.kick = 0;
         st.page = PAGE_MAIN;
         jungle_variation(0);
         jungle_warp(0);
-        jungle_triplets(0);
+        jungle_kick(0);
         jungle_candy(0);
         jungle_filter(st.filter = 64);
         jungle_filter_resonance(st.filter_q = Q_FLAT);
@@ -749,16 +749,18 @@ static void encoders_input(uint32_t btn, uint32_t now)
         if (e[EN_K2])
             jungle_compression(st.compression = turn(st.compression, e[EN_K2]));
         if (e[EN_K3])
-            jungle_limiter(st.limiter = turn(st.limiter, e[EN_K3]));
+            jungle_kick_volume(st.kick_vol = turn(st.kick_vol, e[EN_K3]));
         if (e[EN_K4])
             jungle_transients(st.transients = turn(st.transients, e[EN_K4]));
     } else {
         if (e[EN_K1])
             jungle_variation(st.rhythm = turn(st.rhythm, e[EN_K1]));
+        if (e[EN_K2])
+            jungle_warp(st.warp = turn(st.warp, e[EN_K2]));
         if (e[EN_K3])
-            jungle_warp(st.warp = turn(st.warp, e[EN_K3]));
+            jungle_candy(st.candy = turn(st.candy, e[EN_K3]));
         if (e[EN_K4])
-            jungle_candy(st.candy = turn(st.candy, e[EN_K4]));
+            jungle_kick(st.kick = turn(st.kick, e[EN_K4]));
     }
     if (e[EN_ALGO] && (btn >> B_SEL & 1u)) { /* SEL held: the pitch. Down only: pitched up sounded thin */
         st.transpose = clamp(st.transpose + e[EN_ALGO], -12, 0);
@@ -1157,8 +1159,8 @@ static void draw(void)
         value(6, 46, "SATURATE", t, st.saturation, 0);
         int_text((int32_t)st.compression, t);
         value(64, 46, "COMPRESS", t, st.compression, 0);
-        int_text((int32_t)st.limiter, t);
-        value(122, 46, "LIMIT", t, st.limiter, 0);
+        int_text((int32_t)st.kick_vol, t);
+        value(122, 46, "KICK VOL", t, st.kick_vol, 0);
         int_text((int32_t)st.transients, t);
         value(180, 46, "TRANSIENT", t, st.transients, 0);
     } else {
@@ -1169,9 +1171,11 @@ static void draw(void)
         int_text((int32_t)st.rhythm, t);
         value_note(6, 46, "VARIATION", t, st.rhythm, 0, jungle_playing() && st.rhythm != made_rhythm ? wait : 0);
         int_text((int32_t)st.warp, t);
-        value_note(122, 46, "WARP", t, st.warp, 0, jungle_playing() && st.warp != made_warp ? wait : 0);
+        value_note(64, 46, "WARP", t, st.warp, 0, jungle_playing() && st.warp != made_warp ? wait : 0);
         int_text((int32_t)st.candy, t);
-        value(180, 46, "CANDY", t, st.candy, 0);
+        value(122, 46, "CANDY", t, st.candy, 0);
+        int_text((int32_t)st.kick, t);
+        value(180, 46, "KICK", t, st.kick, 0);
     }
     if (st.lofi) {
         unsigned hz, bits;
@@ -1205,7 +1209,7 @@ static void draw(void)
 void app_host_reboot(void)                  /* the host's "reboot": RAM forgotten as on a power-on (the store kept) */
 {
     unsigned k;
-    st.tempo = 1600, st.rhythm = st.warp = st.triplets = st.candy = st.lofi = st.saturation = st.compression = st.limiter = st.transients = st.brk = 0;
+    st.tempo = 1600, st.rhythm = st.warp = st.triplets = st.candy = st.lofi = st.saturation = st.compression = st.limiter = st.transients = st.kick = st.brk = 0, st.kick_vol = 100;
     st.filter = 64, st.root = 4, st.filter_q = Q_FLAT, st.transpose = 0;
     st.playing = st.frozen = st.auto_roll = st.page = st.external = st.coasting = st.calm = 0;
     for (k = 0; k < 4u; k++)
@@ -1217,7 +1221,7 @@ void app_host_reboot(void)                  /* the host's "reboot": RAM forgotte
 int app_expect(const char *what, int *got)
 {
     static const struct { const char *n; const void *v; int sign; } T[] = {
-        {"tempo", &st.tempo, 0}, {"brk", &st.brk, 0}, {"triplets", &st.triplets, 0}, {"filter", &st.filter, 0}, {"candy", &st.candy, 0}, {"limiter", &st.limiter, 0}, {"transients", &st.transients, 0},
+        {"tempo", &st.tempo, 0}, {"brk", &st.brk, 0}, {"triplets", &st.triplets, 0}, {"filter", &st.filter, 0}, {"candy", &st.candy, 0}, {"kick", &st.kick, 0}, {"kick_vol", &st.kick_vol, 0}, {"limiter", &st.limiter, 0}, {"transients", &st.transients, 0},
         {"lofi", &st.lofi, 0}, {"warp", &st.warp, 0}, {"calm", &st.calm, 2}, {"playing", &st.playing, 2}, {"eq0", &st.eq_db[0], 1}, {"transpose", &st.transpose, 1}};
     unsigned i;
     if (!strcmp(what, "engine_playing")) {
