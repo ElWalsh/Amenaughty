@@ -472,9 +472,11 @@ static void keys_input(uint32_t keys, uint32_t btn)
     }
     {                                        /* one-shots on the first eight black keys: the break's own */
         const struct jungle_break *b = break_at(st.brk);
-        for (i = 0; b && i < 8u; i++)
+        for (i = 0; b && i < 6u; i++)
             if (down >> BLACK[i] & 1u)
                 jungle_one_shot(b->shots[i]);
+        jungle_break_mute((int)(keys >> BLACK[6] & 1u));      /* PIT */
+        jungle_candy_solo((int)(keys >> BLACK[7] & 1u));      /* GLO */
     }
     {                                        /* the top three black keys: instant effects while held */
         uint32_t mask = 0;
@@ -663,7 +665,7 @@ static void lights(void)
     if (slice >= 0) {
         const struct jungle_break *b = break_at(st.brk);
         mid |= 1u << WHITE[slice];
-        for (i = 0; b && i < 8u; i++)        /* and the black one-shot keys that play this slice */
+        for (i = 0; b && i < 6u; i++)        /* and the black one-shot keys that play this slice */
             if (b->shots[i] == (uint8_t)slice)
                 mid |= 1u << BLACK[i];
     }
@@ -672,7 +674,10 @@ static void lights(void)
     for (i = 0; i < 3u; i++)
         if (jungle_instant_active() >> i & 1u)
             mid |= 1u << BLACK[8u + i];
-    plat_play_red(roll >= 0 || jungle_instant_active());   /* red while an effect sounds, held or from a fill */
+    int candy = jungle_playing() && jungle_candy_active();   /* red and green together: orange */
+    if (candy)
+        btn |= 1u << B_PLAY | LED_PLAY_GREEN;
+    plat_play_red(candy || roll >= 0 || jungle_instant_active());   /* red while an effect sounds, held or from a fill */
     plat_glow(1);
     plat_leds(btn, keys);
     plat_lights_mid(0, mid & ~keys);
