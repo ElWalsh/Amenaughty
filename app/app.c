@@ -472,11 +472,12 @@ static void keys_input(uint32_t keys, uint32_t btn)
     }
     {                                        /* one-shots on the first eight black keys: the break's own */
         const struct jungle_break *b = break_at(st.brk);
-        for (i = 0; b && i < 6u; i++)
+        for (i = 0; b && i < 4u; i++)
             if (down >> BLACK[i] & 1u)
                 jungle_one_shot(b->shots[i]);
         jungle_break_mute((int)(keys >> BLACK[6] & 1u));      /* PIT */
         jungle_candy_solo((int)(keys >> BLACK[7] & 1u));      /* GLO */
+        jungle_echo_keys((int)(keys >> BLACK[4] & 1u), (int)(keys >> BLACK[5] & 1u));   /* OP5, OP6 */
     }
     {                                        /* the top three black keys: instant effects while held */
         uint32_t mask = 0;
@@ -665,7 +666,7 @@ static void lights(void)
     if (slice >= 0) {
         const struct jungle_break *b = break_at(st.brk);
         mid |= 1u << WHITE[slice];
-        for (i = 0; b && i < 6u; i++)        /* and the black one-shot keys that play this slice */
+        for (i = 0; b && i < 4u; i++)        /* and the black one-shot keys that play this slice */
             if (b->shots[i] == (uint8_t)slice)
                 mid |= 1u << BLACK[i];
     }
@@ -885,6 +886,9 @@ static void draw(void)
             int32_t d = ripple ? (int32_t)i - (int32_t)(ui.flip_bar * 16u + 10u) : 99;
             int lit = ripple && (d < 0 ? -d : d) + 1 >= (int32_t)ripple - 1 && (d < 0 ? -d : d) + 1 <= (int32_t)ripple;
             uint16_t c = pat[i].stretch ? C_PURPLE : pat[i].pitch < 0 || sink ? C_BLUE : C_WHITE;
+            int candy = (int)(jungle_candy_steps() >> i & 1u);
+            if (candy)
+                c = RGB(250, 220, 40);            /* CANDY's steps: yellow */
             if (closed)
                 c = mix(c, RGB(20, 70, 90), closed);
             if (pat[i].active && (fx & JUNGLE_FX_FEEDBACK))
@@ -893,7 +897,7 @@ static void draw(void)
                 wx = x;
                 wy = y;
             }
-            if (pat[i].active)
+            if (pat[i].active || candy)
                 cv_rect(x, y, 12, 26, lit ? C_CYAN : c);
             else if (lit)
                 cv_rect(x, y + 8, 12, 10, fade(C_CYAN, 140u));
@@ -903,7 +907,7 @@ static void draw(void)
                 cv_rect(x, y, 1, 26, C_CYAN);
                 cv_rect(x + 11, y, 1, 26, C_CYAN);
             }
-            if (pat[i].active) {
+            if (pat[i].active && !candy) {
                 char h[2] = {"0123456789ABCDEF"[pat[i].slice & 15u], 0};
                 cv_text(x + 3, y + 6, &FONT_XS, h, C_BLACK);
             }
@@ -925,6 +929,14 @@ static void draw(void)
     cv_begin(240, 126, bg);
     if (roll >= 0)
         state_name(ROLL_NAME[roll], "", now);
+    else if (ui.keys >> BLACK[7] & 1u)
+        cv_text(6, 0, &FONT_M, "CANDY SOLO", C_ORANGE);
+    else if (ui.keys >> BLACK[6] & 1u)
+        cv_text(6, 0, &FONT_M, "BREAK MUTE", C_RED);
+    else if (ui.keys >> BLACK[5] & 1u)
+        cv_text(6, 0, &FONT_M, "GATED ECHO", C_CYAN);
+    else if (ui.keys >> BLACK[4] & 1u)
+        cv_text(6, 0, &FONT_M, "DUB ECHO", C_CYAN);
     else if (jungle_instant_active()) {      /* the first of them by name, + if there are more */
         unsigned fx = jungle_instant_active(), k = fx & 1u ? 0u : fx & 2u ? 1u : fx & 4u ? 2u : 3u;
         state_name(INSTANT_NAME[k], fx & ~(1u << k) ? "+" : "", now);
