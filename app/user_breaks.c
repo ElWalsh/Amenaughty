@@ -43,7 +43,11 @@ static struct jungle_break user[USER_SLOTS];   /* .data 0: an empty slot */
 #define SETTINGS_MAGIC 0x32534D41u             /* "AMS2": the order and the settings (struct prefs, app.c) */
 #define SETTINGS1_MAGIC 0x31534D41u            /* "AMS1": the test builds before 2.1 (struct prefs to flags) */
 #define SETTINGS1_SIZE 28u                     /* (magic, order, 18 bytes of settings, padded to 4) */
-static struct { uint32_t magic; uint8_t order[USER_SLOTS]; struct prefs prefs; } user_order;
+enum { PRESETS = 32 };
+struct preset { struct prefs p; uint16_t num; };   /* everything the settings hold, and the number in its name */
+static struct { uint32_t magic; uint8_t order[USER_SLOTS]; struct prefs prefs; uint32_t presets;
+                struct preset preset[PRESETS]; } user_order;
+#define ORDER_PLAIN (8u + sizeof(struct prefs))  /* (the record before presets) */
 static int prefs_loaded;                       /* the store held settings: 2 with the break's name, 1 without (AMS1);
                                                 * 0: the defaults stay */
 
@@ -61,7 +65,10 @@ static void order_load(void)
 {
     uint32_t i;
     int n = plat_store_load(OBJ_SETTINGS, &user_order, sizeof user_order);
-    if (n == (int)sizeof user_order && user_order.magic == SETTINGS_MAGIC && order_valid(user_order.order)) {
+    if ((n == (int)sizeof user_order || n == (int)ORDER_PLAIN) && user_order.magic == SETTINGS_MAGIC &&
+        order_valid(user_order.order)) {
+        if (n != (int)sizeof user_order || user_order.presets > PRESETS)
+            user_order.presets = 0;
         prefs_loaded = 2;
         return;
     }
@@ -76,6 +83,7 @@ static void order_load(void)
         return;                                /* 2.0.0's record: the order, no settings yet */
     for (i = 0; i < USER_SLOTS; i++)
         user_order.order[i] = (uint8_t)i;
+    user_order.presets = 0;
 }
 static char user_name[USER_SLOTS][12];
 static uint32_t user_rate[USER_SLOTS];
@@ -239,6 +247,7 @@ static uint32_t user_write(const uint8_t *b, uint32_t n)
         return ST_FLASH;
     user_scan();
     candy_bank();
+    preset_prune();
     return ST_DONE;
 }
 
@@ -310,6 +319,7 @@ void app_usb_cmd(const uint8_t *d, uint32_t n)
             candy_bank();
             if (chosen && chosen != &user[b[0]])
                 user_reindex(chosen);          /* the breaks after it moved up a place: the chosen one stays */
+            preset_prune();                    /* its presets go with it */
             if (!rc)
                 app_say("BREAK", "DELETED");
         }

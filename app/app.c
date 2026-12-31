@@ -48,7 +48,7 @@ static void usb_parts(uint32_t n, uint32_t master_q12)
         if (!p)
             return;
         for (j = 0; j < run && off < n && off < max; j++, off++, p += PLAT_USB_CH_STRIDE) {
-            int32_t v[4] = {brk[off], brk[off], candy[2u * off], candy[2u * off + 1u]};
+            int32_t v[4] = {brk[2u * off], brk[2u * off + 1u], candy[2u * off], candy[2u * off + 1u]};
             for (c = 0; c < 4u; c++) {
                 int32_t x = mul_shr(v[c] << 7, (int32_t)master_q12, 12) >> 8;
                 p[c] = (int16_t)(x > 32767 ? 32767 : x < -32768 ? -32768 : x);
@@ -140,7 +140,7 @@ void app_tick(void)
 }
 
 /* ------------------------------------------------------------------ state --- */
-enum { PAGE_MAIN, PAGE_EQ, PAGE_FX, PAGE_LINK };
+enum { PAGE_MAIN, PAGE_EQ, PAGE_FX, PAGE_LINK, PAGE_SAVE };
 enum { Q_SWEEP = 14, Q_FLAT = 8 };       /* the DJ filter rings only while K4 turns */
 static struct {
     unsigned tempo, rhythm, candy, limiter, transients, filter, warp, triplets, root, lofi, saturation, compression, brk;
@@ -258,6 +258,8 @@ struct prefs {
 _Static_assert(sizeof(struct prefs) == 32u, "struct prefs: no padding (compared byte by byte)");
 static int settings_save(void);
 static void candy_bank(void);
+static void preset_prune(void);
+static int presets_dirty;                      /* to be written when the sequencer next stands still */
 
 #include "user_breaks.c"
 
@@ -352,29 +354,22 @@ static void settings_keep(uint32_t now)
         last = cur;
         changed_t = now;
     }
-    if (playing || prefs_same(&cur, &user_order.prefs))
+    if (playing || (!presets_dirty && prefs_same(&cur, &user_order.prefs)))
         return;
     if (stopped || now - changed_t >= 2000u) {
-        if (settings_save()) {
+        int failed = settings_save();
+        if (!failed)
+            presets_dirty = 0;
+        if (failed) {
             user_order.prefs.tempo = 0;          /* not saved: again in 2 s */
             changed_t = now;
         }
     }
 }
 
-void app_init(void)
+static void apply_all(void)                    /* every setting, to the engine */
 {
     unsigned k;
-    jungle_init();
-    order_load();
-    user_scan();
-    if (prefs_loaded) {
-        prefs_give(&user_order.prefs);
-        st.brk = prefs_break(&user_order.prefs, prefs_loaded == 2);
-    }
-    select_break(st.brk < breaks_count() ? st.brk : 0u);
-    candy_bank();
-    prefs_take(&user_order.prefs);          /* what is in the store now (a 2.0.0 store: saved at the first change) */
     for (k = 0; k < 4u; k++)
         jungle_eq(k, st.eq_db[k]);
     jungle_saturation(st.saturation);
@@ -382,7 +377,8 @@ void app_init(void)
     jungle_limiter(st.limiter);
     jungle_transients(st.transients);
     jungle_auto_roll(st.auto_roll);
-    jungle_tempo(st.tempo);
+    if (!st.external)
+        jungle_tempo(st.tempo);
     jungle_variation(st.rhythm);
     jungle_filter(st.filter);
     jungle_candy(st.candy);
@@ -392,6 +388,127 @@ void app_init(void)
     jungle_feedback_note(st.root);
     jungle_lofi(st.lofi);
     jungle_pitch(st.transpose);
+}
+
+/* ----------------------------------------------------------------- presets --- */
+/* A preset is the settings with the break's name. It goes when its break does; the rest close up. */
+static int preset_break(const struct prefs *p)  /* where its break is now, -1: gone */
+{
+    unsigned i = prefs_break(p, 1), k;
+    const struct jungle_break *b = break_at(i);
+    if (!b || !b->name || (i >= jungle_breaks()) != (p->brk_own != 0))
+        return -1;
+    for (k = 0; k + 1u < sizeof p->brk_name && (p->brk_name[k] || b->name[k]); k++)
+        if (p->brk_name[k] != b->name[k])
+            return -1;
+    return (int)i;
+}
+static int preset_at = -1;                     /* the one last loaded or saved */
+static uint8_t preset_cursor, preset_ask;      /* the Save screen: row (0: new); 1 overwrite?, 2 delete? */
+static void preset_prune(void)
+{
+    uint32_t i, n = 0;
+    for (i = 0; i < user_order.presets; i++)
+        if (preset_break(&user_order.preset[i].p) >= 0)
+            user_order.preset[n++] = user_order.preset[i];
+    if (n != user_order.presets)
+        presets_dirty = 1, preset_at = -1, preset_cursor = 0, preset_ask = 0;
+    user_order.presets = n;
+}
+static void preset_name(const struct preset *q, char *t)
+{
+    unsigned k;
+    for (k = 0; k + 1u < sizeof q->p.brk_name && q->p.brk_name[k]; k++)
+        t[k] = q->p.brk_name[k];
+    t[k++] = ' ';
+    int_text((int32_t)q->num, t + k);
+}
+static void preset_store(uint32_t at)          /* what is set now, into place `at` (the end: a new one) */
+{
+    struct preset q;
+    uint32_t i, num;
+    prefs_take(&q.p);
+    for (num = 1;; num++) {                    /* the lowest number this break has free */
+        for (i = 0; i < user_order.presets; i++) {
+            const struct preset *o = &user_order.preset[i];
+            unsigned k = 0;
+            while (k < sizeof q.p.brk_name && o->p.brk_name[k] == q.p.brk_name[k])
+                k++;
+            if (i != at && o->num == num && k == sizeof q.p.brk_name)
+                break;
+        }
+        if (i == user_order.presets)
+            break;
+    }
+    q.num = (uint16_t)num;
+    user_order.preset[at] = q;
+    if (at == user_order.presets)
+        user_order.presets++;
+    preset_at = (int)at;
+    presets_dirty = 1;
+}
+static void preset_load(uint32_t at)
+{
+    const struct preset *q = &user_order.preset[at];
+    int b = preset_break(&q->p);
+    unsigned tempo = st.tempo;
+    char t[24];
+    if (b < 0)
+        return;
+    prefs_give(&q->p);
+    if (st.external)                           /* the outside clock keeps the tempo */
+        st.tempo = tempo;
+    select_break((unsigned)b);
+    apply_all();
+    preset_at = (int)at;
+    preset_name(q, t);
+    app_say("PRESET", t);
+}
+static void preset_save_button(void)
+{
+    uint32_t n = user_order.presets;
+    if (!preset_cursor) {
+        if (n < PRESETS) {
+            preset_store(n);
+            preset_cursor = (uint8_t)(n + 1u);
+        }
+    } else if (preset_ask == 1) {
+        preset_store(preset_cursor - 1u);
+        preset_ask = 0;
+    } else
+        preset_ask = 1;
+}
+static void preset_delete_button(void)
+{
+    uint32_t i;
+    if (!preset_cursor)
+        return;
+    if (preset_ask != 2) {
+        preset_ask = 2;
+        return;
+    }
+    for (i = preset_cursor - 1u; i + 1u < user_order.presets; i++)
+        user_order.preset[i] = user_order.preset[i + 1u];
+    user_order.presets--;
+    if (preset_cursor > user_order.presets)
+        preset_cursor = (uint8_t)user_order.presets;
+    preset_ask = 0, preset_at = -1, presets_dirty = 1;
+}
+
+void app_init(void)
+{
+    jungle_init();
+    order_load();
+    user_scan();
+    if (prefs_loaded) {
+        prefs_give(&user_order.prefs);
+        st.brk = prefs_break(&user_order.prefs, prefs_loaded == 2);
+    }
+    select_break(st.brk < breaks_count() ? st.brk : 0u);
+    candy_bank();
+    preset_prune();
+    prefs_take(&user_order.prefs);          /* what is in the store now (a 2.0.0 store: saved at the first change) */
+    apply_all();
 }
 
 /* ------------------------------------------------------------------ input --- */
@@ -498,6 +615,14 @@ static void buttons_input(uint32_t btn, uint32_t now)
         st.page = st.page == PAGE_LINK ? PAGE_MAIN : PAGE_LINK;
     if (PRESSED(B_SAVE) && st.page == PAGE_LINK)             /* enter: the row's action */
         link_enter();
+    else if (PRESSED(B_SAVE)) {
+        if (st.page == PAGE_SAVE)
+            preset_save_button();
+        else {
+            st.page = PAGE_SAVE;
+            preset_cursor = (uint8_t)(preset_at + 1), preset_ask = 0;
+        }
+    }
     if (released >> B_FX & 1u)
         st.page = st.page == PAGE_FX ? PAGE_MAIN : PAGE_FX;
     if (PRESSED(B_ENV))
@@ -514,8 +639,12 @@ static void buttons_input(uint32_t btn, uint32_t now)
             jungle_play(st.playing);
         }
     }
-    if (PRESSED(B_REC))
-        jungle_freeze(st.frozen = !st.frozen);
+    if (PRESSED(B_REC)) {
+        if (st.page == PAGE_SAVE)
+            preset_delete_button();
+        else
+            jungle_freeze(st.frozen = !st.frozen);
+    }
     if (PRESSED(B_SEQ))
         jungle_auto_roll(st.auto_roll = !st.auto_roll);
     if (PRESSED(B_HOME) && st.page != PAGE_MAIN) {   /* from another page: just back to the home screen */
@@ -572,13 +701,36 @@ static void encoders_input(uint32_t btn, uint32_t now)
             last[k] = now;
             e[EN_K1 + k] = d * (each < 30u ? 4 : each < 70u ? 2 : 1);
         }
+    if (st.page == PAGE_SAVE) {                  /* SELECT or PRESETS: the cursor; ALGORITHM: move the preset */
+        int d = e[EN_SELECT] ? e[EN_SELECT] : e[EN_PRESET], n = (int)user_order.presets;
+        if (d)
+            preset_cursor = (uint8_t)clamp((int)preset_cursor + (d > 0 ? 1 : -1), 0, n), preset_ask = 0;
+        if (e[EN_ALGO] && preset_cursor) {
+            int from = preset_cursor - 1, to = clamp(from + (e[EN_ALGO] > 0 ? 1 : -1), 0, n - 1);
+            if (to != from) {
+                struct preset q = user_order.preset[from];
+                user_order.preset[from] = user_order.preset[to];
+                user_order.preset[to] = q;
+                preset_cursor = (uint8_t)(to + 1), preset_at = to, preset_ask = 0, presets_dirty = 1;
+            }
+        }
+        return;
+    }
     if (e[EN_SELECT] && st.page == PAGE_LINK) {   /* on the connections page: the cursor */
         int row = (int)ui.link_row + (e[EN_SELECT] > 0 ? 1 : -1), last = link_ui_row();
         ui.link_row = (uint8_t)(row < 0 ? 0 : row > last ? last : row);
     } else if (e[EN_SELECT] && !st.external)   /* SELECT: the tempo, 1 BPM a detent (2 turned fast), 0.1 with SEL */
         set_tempo((int)st.tempo + e[EN_SELECT] * ((btn >> B_SEL & 1u) ? 1 : e[EN_SELECT] > 2 || e[EN_SELECT] < -2 ? 20 : 10));
-    if (e[EN_PRESET] && breaks_count()) {        /* PRESET: the next or the previous break, round */
-        int n = (int)breaks_count(), next = ((int)st.brk + e[EN_PRESET]) % n;
+    if (e[EN_PRESET]) {                          /* PRESETS: the next or the previous preset, round */
+        int n = (int)user_order.presets;
+        if (n) {
+            int d = e[EN_PRESET] > 0 ? 1 : -1;
+            preset_load((uint32_t)((preset_at < 0 ? (d > 0 ? 0 : n - 1) : (preset_at + d + n) % n)));
+        } else
+            app_say("NO PRESETS", "PRESS SAVE");
+    }
+    if (e[EN_ALGO] && !(btn >> B_SEL & 1u) && breaks_count()) {        /* ALGORITHM: the next or the previous break, round */
+        int n = (int)breaks_count(), next = ((int)st.brk + e[EN_ALGO]) % n;
         select_break((unsigned)(next < 0 ? next + n : next));
         app_say("BREAK", break_at(st.brk)->name);
     }
@@ -609,7 +761,7 @@ static void encoders_input(uint32_t btn, uint32_t now)
         if (e[EN_K4])
             jungle_candy(st.candy = turn(st.candy, e[EN_K4]));
     }
-    if (e[EN_ALGO]) {                        /* down only: pitched up sounded thin */
+    if (e[EN_ALGO] && (btn >> B_SEL & 1u)) { /* SEL held: the pitch. Down only: pitched up sounded thin */
         st.transpose = clamp(st.transpose + e[EN_ALGO], -12, 0);
         jungle_pitch(st.transpose);
     }
@@ -680,7 +832,14 @@ static void lights(void)
         btn |= 1u << B_PLAY | LED_PLAY_GREEN;
     plat_play_red(candy || roll >= 0 || jungle_instant_active());   /* red while an effect sounds, held or from a fill */
     plat_glow(1);
-    plat_leds(btn, keys);
+    {   /* as plat_leds, with the keys glowing too */
+        uint32_t play = 1u << B_PLAY, b = btn, dim = ((1u << NB) - 1u) & ~btn;
+        if (!(candy || roll >= 0 || jungle_instant_active())) {
+            b = (b & ~play) | (btn & play ? LED_PLAY_GREEN : 0u);
+            dim = (dim & ~play) | (dim & play ? LED_PLAY_GREEN : 0u);
+        }
+        plat_lights(b, keys, dim, ~keys, 2);
+    }
     plat_lights_mid(0, mid & ~keys);
 }
 
@@ -927,6 +1086,23 @@ static void draw(void)
     cv_blit(0, 38);
     /* what is happening, the modes, the knobs of the page */
     cv_begin(240, 126, bg);
+    if (st.page == PAGE_SAVE) {
+        int n = (int)user_order.presets, top = clamp((int)preset_cursor - 2, 0, n > 4 ? n - 4 : 0), r;
+        for (r = 0; r < 5 && top + r <= n; r++) {
+            int at = top + r, sel = at == (int)preset_cursor;
+            char line[28] = "+ NEW PRESET";
+            if (at)
+                preset_name(&user_order.preset[at - 1], line);
+            if (sel)
+                cv_rect(2, r * 20, 236, 19, C_CYAN);
+            cv_text(8, r * 20 + 1, &FONT_S, line, sel ? C_BLACK : C_WHITE);
+        }
+        cv_text(6, 104, &FONT_XS, preset_ask == 1 ? "SAVE AGAIN = OVERWRITE" : preset_ask == 2 ? "REC AGAIN = DELETE" :
+                !preset_cursor ? "SAVE=NEW   HOME=BACK" : "SAVE REPLACE  REC DEL  ALGO MOVE",
+                preset_ask ? C_ORANGE : C_GRAY);
+        cv_blit(0, 114);
+        return;
+    }
     if (roll >= 0)
         state_name(ROLL_NAME[roll], "", now);
     else if (ui.keys >> BLACK[7] & 1u)
@@ -934,7 +1110,7 @@ static void draw(void)
     else if (ui.keys >> BLACK[6] & 1u)
         cv_text(6, 0, &FONT_M, "BREAK MUTE", C_RED);
     else if (ui.keys >> BLACK[5] & 1u)
-        cv_text(6, 0, &FONT_M, "GATED ECHO", C_CYAN);
+        cv_text(6, 0, &FONT_M, "GATE", C_CYAN);
     else if (ui.keys >> BLACK[4] & 1u)
         cv_text(6, 0, &FONT_M, "DUB ECHO", C_CYAN);
     else if (jungle_instant_active()) {      /* the first of them by name, + if there are more */
