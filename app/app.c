@@ -515,7 +515,9 @@ static void buttons_input(uint32_t btn, uint32_t now)
         jungle_freeze(st.frozen = !st.frozen);
     if (PRESSED(B_SEQ))
         jungle_auto_roll(st.auto_roll = !st.auto_roll);
-    if (PRESSED(B_HOME)) {                   /* the plain break: no variation, warp or filter until K2-K4 turn again */
+    if (PRESSED(B_HOME) && st.page != PAGE_MAIN) {   /* from another page: just back to the home screen */
+        st.page = PAGE_MAIN;
+    } else if (PRESSED(B_HOME)) {            /* the plain break: no variation, warp or filter until K2-K4 turn again */
         st.rhythm = st.warp = st.triplets = st.candy = 0;
         st.page = PAGE_MAIN;
         jungle_variation(0);
