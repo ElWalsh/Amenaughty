@@ -179,6 +179,10 @@ void jungle_candy_bank_add(const uint8_t *data, unsigned frames, const uint8_t *
 /* FX page, 0..127, on the break: LIMITER drives it into a peak limiter; TRANSIENTS sharpens hits, trims tails. */
 void jungle_stems(const int32_t **brk, const int32_t **candy, unsigned *max);
 void jungle_limiter(unsigned amount);
+/* Held keys, both acting on the next 8th: the break cut out, and CANDY without a gap. */
+void jungle_break_mute(int on);
+void jungle_candy_solo(int on);
+int jungle_candy_active(void);
 void jungle_transients(unsigned amount);
 void jungle_pattern_made(unsigned *rhythm, unsigned *warp);
 int jungle_roll_active(void);         /* roll key while sounding, else -1 */
