@@ -610,6 +610,31 @@ static JUNGLE_AUDIO_CODE void generate(void)
     /* TRIPLETS knob: a half bar (never the first) takes one slower cross-rhythm in place of its own hits. Three in
      * four are dotted 8ths, one hit on 16ths 1, 4 and 7; the rest are 8th triplets, one hit three times over a beat.
      * (At 0 no random number is drawn, so the patterns are as before.) */
+    if (triplets && ctl_candy < 100U) {
+        /* the groove held: the figures sit between the anchors. Beats 2 and 4 take 8th triplets, the last six
+         * 16ths of a bar a dotted pair; half way (beat 3) only one time in eight, the first beat never. */
+        for (unsigned bar = 0; bar < JUNGLE_STEPS; bar += 16) {
+            if (rnd() < triplets * 400U) {
+                if (rnd() < 32768U) {
+                    steps[bar + 4].triplet = 1;
+                    for (unsigned k = 1; k < 4U; ++k)
+                        steps[bar + 4 + k].active = 0;
+                } else {
+                    struct jungle_step hit = steps[bar + 10];
+                    hit.active = 1;
+                    for (unsigned k = 0; k < 6U; ++k) {
+                        steps[bar + 10 + k] = hit;
+                        steps[bar + 10 + k].active = !(k % 3U);
+                    }
+                }
+            }
+            if (rnd() < triplets * 64U) {
+                steps[bar + 8].triplet = 1;
+                for (unsigned k = 1; k < 4U; ++k)
+                    steps[bar + 8 + k].active = 0;
+            }
+        }
+    } else
     if (triplets)
         for (unsigned i = 8; i < JUNGLE_STEPS; i += 8) {
             if (rnd() >= triplets * 400U)
@@ -824,6 +849,11 @@ static JUNGLE_AUDIO_CODE void candy_start(unsigned step)
                       !(step & 1U) ? 40U : 12U;
     if (step < 4U || rnd() >= ctl_candy * (uint32_t)weight)
         return;
+    /* Below 100 the groove is held: a bar's first beat is never taken, its third (half way) only one time in eight */
+    unsigned beat = step & 15U, held = ctl_candy < 100U;
+    if (held && (beat < 4U || (beat >= 8U && beat < 12U && rnd() >= 8192U)))
+        return;
+    unsigned room = !held ? JUNGLE_STEPS - step : beat < 8U && rnd() >= 8192U ? 8U - beat : 16U - beat;
     unsigned len = lengths[rnd_below(8)];
     candy_hot = rnd_below(256) < candy_heat();
     static const uint8_t calm[16] = {CANDY_SCATTER, CANDY_SCATTER, CANDY_BROKEN, CANDY_BROKEN, CANDY_POLY,
@@ -853,6 +883,8 @@ static JUNGLE_AUDIO_CODE void candy_start(unsigned step)
         if (step + len > JUNGLE_STEPS) len = JUNGLE_STEPS - step;
         candy_left = (uint16_t)(len * JUNGLE_TICKS);
     }
+    if (candy_left > room * JUNGLE_TICKS)         /* stop short of the beat that is held */
+        candy_left = (uint16_t)(room * JUNGLE_TICKS);
     candy_len = candy_left;
     candy_next = 0;
     candy_shift = (uint8_t)rnd_below(11);        /* the whole burst up or down, -5 to +5 */
