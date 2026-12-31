@@ -9,9 +9,9 @@ Live jungle firmware for the M-VAVE FM-1. It plays a drum break and lets you tea
 | **PLAY** | Start / stop |
 | **White keys** (hold) | Stutters, rolls, stretch and echo |
 | **K1 Variation** | Fills, swaps and flips in the pattern |
-| **K2** | Not used yet |
-| **K3 Warp** | Stretches some hits, now and then an octave down |
-| **K4 Candy** | Ear candy: bursts of mangled hits in place of the break. Higher is busier and faster |
+| **K2 Warp** | Stretches some hits, now and then an octave down |
+| **K3 Candy** | Ear candy: bursts of mangled hits in place of the break. Higher is busier and faster |
+| **K4 Kick** | A kick on every beat that pumps the rest. Off at zero, harder and more distorted higher up |
 | **ALGORITHM** | Choose the break |
 | **PRESETS** | Step through your saved presets |
 | **SELECT** | Tempo (hold **SEL** for fine steps) |
@@ -19,7 +19,7 @@ Live jungle firmware for the M-VAVE FM-1. It plays a drum break and lets you tea
 | **OCT− / OCT+** | Half time / double time |
 | **SEQ** | Automatic fills |
 | **REC** | Freeze the current pattern |
-| **HOME** | Back to the home screen; press again to reset Variation, Warp and Candy |
+| **HOME** | Back to the home screen; press again to reset Variation, Warp, Candy and Kick |
 
 ## Black keys
 
@@ -50,7 +50,7 @@ Press **SAVE** to open the list. A preset keeps the break and all your settings.
 
 ## Effects pages
 
-- **FX:** K1 Saturate, K2 Compress, K3 Limit, K4 Transient (sharper hits and a little sub boom).
+- **FX:** K1 Saturate, K2 Compress, K3 Kick volume, K4 Transient (sharper hits and a little sub boom).
 - **ENV:** four-band EQ.
 - **EDIT:** tap for MIDI and Bluetooth connections; hold to see processor use.
 
