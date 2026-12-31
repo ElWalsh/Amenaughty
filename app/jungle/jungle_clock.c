@@ -45,7 +45,7 @@
 #define BARRIER() __asm__ volatile("" ::: "memory")
 #endif
 #define TWO_PI 6.2831853f
-enum { WIDE_PULSES = 24, MID_PULSES = 24 * 8, FAR_PULSES = 6, GAP_PULSES = 3 };
+enum { WIDE_PULSES = 24, MID_PULSES = 24 * 8, FAR_PULSES = 6, GAP_PULSES = 3, START_PULSES = 12 };
 #ifndef CLOCK_BW_WIDE
 #define CLOCK_BW_WIDE 0.02f      /* B / F for the first beat */
 #endif
@@ -255,6 +255,12 @@ static void take(uint32_t t)
     float e = (float)(int32_t)(t - t1) - t1_frac;
     int32_t gap = (int32_t)(t - took_t);
     took_t = t;
+    if (pulse <= START_PULSES && !coasting && (float)gap <= per * GAP_PULSES) {
+        /* just after Start some senders (Ableton Live) rush the first pulses to catch up: keep the tempo and only
+         * keep in step with them; the tempo is measured from here on */
+        restart_at(t);
+        return;
+    }
     if (gap >= 0 && (float)gap < MIN_PERIOD) {
         /* closer together than the fastest tempo allows: pulses sent in a rush. Count it, but keep the tempo */
         uint32_t t0 = t1;
@@ -281,7 +287,7 @@ static void take(uint32_t t)
         fit_y[fit_n] = (float)(int32_t)(t - fit_t0);
         ++fit_n;
     }
-    if (burst_end && fit_stage < 2U && pulse >= (fit_stage ? 24U : 12U)) {
+    if (burst_end && fit_stage < 2U && pulse >= START_PULSES + (fit_stage ? 24U : 12U)) {
         float rough = fit_period(), off = fit_stage ? 0.015f : 0.05f;
         ++fit_stage;
         if (rough > per * (1.0f + off) || (rough > 0.0f && rough < per * (1.0f - off))) {
