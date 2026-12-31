@@ -8,8 +8,10 @@ wait 500
 spin SELECT 5
 spin K2 10
 spin K4 8
-spin PRESET 1
+spin ALGO 1
+press SEL
 spin ALGO -3
+release SEL
 tap ENV
 spin K1 4
 tap ENV
