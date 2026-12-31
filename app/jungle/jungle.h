@@ -183,6 +183,8 @@ void jungle_limiter(unsigned amount);
 void jungle_break_mute(int on);
 void jungle_candy_solo(int on);
 int jungle_candy_active(void);
+uint32_t jungle_candy_steps(void);              /* bit per step: CANDY took it, the last time round */
+void jungle_echo_keys(int tape, int gated);     /* held: a dub tape echo, a gated echo */
 void jungle_transients(unsigned amount);
 void jungle_pattern_made(unsigned *rhythm, unsigned *warp);
 int jungle_roll_active(void);         /* roll key while sounding, else -1 */

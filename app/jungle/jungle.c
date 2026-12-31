@@ -180,6 +180,14 @@ static volatile uint8_t ctl_mute, ctl_solo;
 static uint8_t mute_now, solo_now, shot_hold, candy_vowel, vowel_a, vowel_b;
 static int32_t vow_low[2], vow_band[2];
 static uint32_t buzz, buzz_inc;
+static volatile uint32_t view_candy;
+/* the two held echoes share one line */
+enum { DUB_SIZE = 16384 };
+static int16_t dub[DUB_SIZE] PLAT_POOL;
+static volatile uint8_t ctl_dub, ctl_gecho;
+static uint8_t dub_send, dub_gated;
+static uint32_t dub_at, dub_time = 8000, dub_lfo;
+static int32_t dub_damp, dub_gate = 256;
 static int32_t tr_peak, tr_l1, tr_l2, tr_h1, tr_h2, boom_in, boom_lp, boom_bp;
 /* sparkles: little glassy pings, each placed round the head (the far ear a little later and quieter) */
 enum { SPARKS = 4, SPARK_RING = 64 };
@@ -544,6 +552,8 @@ void jungle_roll_off(void) { ctl_roll = 0; }
 void jungle_break_mute(int on) { ctl_mute = on != 0; }
 void jungle_candy_solo(int on) { ctl_solo = on != 0; }
 int jungle_candy_active(void) { return candy_left > 0; }
+uint32_t jungle_candy_steps(void) { return view_candy; }
+void jungle_echo_keys(int tape, int gated) { ctl_dub = tape != 0; ctl_gecho = gated != 0; }
 void jungle_one_shot(unsigned slice)
 {
     if (slice < JUNGLE_SLICES)
@@ -851,7 +861,7 @@ static JUNGLE_AUDIO_CODE void candy_start(unsigned step)
 {
     static const uint8_t lengths[8] = {2, 3, 4, 4, 6, 6, 8, 12};
     /* 16th, dotted 16th, dotted 8th (three against four), 8th, quarter (half time) */
-    static const uint8_t grid[8] = {48, 72, 144, 144, 96, 192, 72, 48};
+    static const uint8_t grid[8] = {48, 24, 48, 96, 48, 144, 96, 48};
     if (candy_rest && !solo_now) { --candy_rest; return; }
     unsigned weight = (step & 15U) == 12U ? 300U : (step & 15U) == 8U || (step & 15U) == 14U ? 160U :
                       !(step & 1U) ? 40U : 12U;
@@ -898,7 +908,7 @@ static JUNGLE_AUDIO_CODE void candy_start(unsigned step)
     candy_shift = (uint8_t)rnd_below(11);        /* the whole burst up or down, -5 to +5 */
     candy_shape = rnd() < 49152U ? SHAPE_FLAT : rnd() & 1U ? SHAPE_DIE : SHAPE_PULSE;
     if (candy_kind == CANDY_PERC) {              /* a new rhythm every time */
-        candy_every = rnd() < 40960U ? 24 : 32;  /* 32nds or triplets */
+        candy_every = rnd() < 60000U ? 24 : 32;  /* 32nds, rarely triplets */
         candy_shape = SHAPE_FLAT;
         perc_hits = (uint8_t)(3U + rnd_below(6));       /* of every 8 places */
         perc_turn = (uint8_t)rnd_below(8);
@@ -911,10 +921,10 @@ static JUNGLE_AUDIO_CODE void candy_start(unsigned step)
     unsigned heat = candy_heat();
     if (heat > 128U && (candy_kind == CANDY_SWELL || candy_kind == CANDY_DRONE || candy_kind == CANDY_BOOM ||
                         candy_kind == CANDY_HALF || candy_kind == CANDY_CLOUD || candy_kind == CANDY_RISE))
-        candy_kind = CANDY_PERC, candy_every = rnd() & 1U ? 24 : 32;
+        candy_kind = CANDY_PERC, candy_every = rnd() & 1U ? 24 : 48;
     if (rnd_below(256) < heat && candy_every > 48U) candy_every = rnd() & 1U ? 24 : 48;
     if (ctl_eff >= 1650 && candy_every > 96U) candy_every = 96;
-    candy_vowel = rnd() < 16384U;               /* one burst in four speaks */
+    candy_vowel = rnd() < 5000U;                /* a burst speaks now and then */
     /* where it sits: ping-pong only now and then */
     unsigned where = rnd_below(16);
     candy_space = where < 5U ? SPACE_SIDE : where < 9U ? SPACE_ORBIT : where < 12U ? SPACE_JUMP :
@@ -929,7 +939,7 @@ static JUNGLE_AUDIO_CODE void candy_start(unsigned step)
     }
     /* the tail: mostly none, sometimes a short one, now and then a long one */
     unsigned tail = rnd_below(16);
-    candy_send = tail >= 10U;
+    candy_send = tail >= 13U;
     if (candy_send) {
         unsigned s = (unsigned)JUNGLE_RATE * 150U / (ctl_eff ? (unsigned)ctl_eff : 1600U);
         unsigned a = s * 3U, b = s * 2U;       /* dotted 8th and 8th: on the grid, never the same */
@@ -1007,7 +1017,7 @@ static JUNGLE_AUDIO_CODE void candy_fire(void)
         every = 12U * (1U + left / 96U);
         n = candy_at / 24U;
     } else if (candy_kind == CANDY_ERRATIC) {
-        static const uint8_t any[6] = {24, 24, 48, 72, 96, 144};
+        static const uint8_t any[6] = {24, 24, 48, 48, 96, 48};
         every = any[rnd_below(6)];
         n = candy_at / 48U;
     }
@@ -1053,16 +1063,17 @@ static JUNGLE_AUDIO_CODE void candy_fire(void)
     }
     if (candy_hot && gate > JUNGLE_TICKS) gate = JUNGLE_TICKS;
     pitch += (int)candy_shift - 5;
+    if (pitch < -7 && candy_kind != CANDY_BOOM && candy_kind != CANDY_DRONE) pitch = -7;  /* low is slow to speak */
     int32_t level = rnd() < 16384U ? FULL / 2 : FULL;  /* accents */
     to_candy = 1;
     trigger(slice, pitch, level, gate, tone, stretch);
     to_candy = 0;
     {   /* mostly things that bite at the front: zaps, noise snaps, dives, stutters; a rise is rare */
         static const uint8_t bite[16] = {HIT_PLAIN, HIT_PLAIN, HIT_PLAIN, HIT_DIVE, HIT_DIVE, HIT_DIVE, HIT_ZAP,
-            HIT_ZAP, HIT_ZAP, HIT_CRUNCH, HIT_CRUNCH, HIT_CRUNCH, HIT_RING, HIT_RING, HIT_STUTTER, HIT_RISE};
+            HIT_ZAP, HIT_ZAP, HIT_CRUNCH, HIT_CRUNCH, HIT_CRUNCH, HIT_RING, HIT_RING, HIT_CRUNCH, HIT_ZAP};
         hit_kind = candy_hot || rnd() < 32768U ? bite[rnd_below(16)] : HIT_PLAIN;
     }
-    if (candy_vowel || rnd() < 6000U) {         /* a vowel, sliding into another */
+    if (candy_vowel || rnd() < 1500U) {         /* a vowel, sliding into another */
         hit_kind = 255;
         vowel_a = (uint8_t)rnd_below(5);
         vowel_b = (uint8_t)rnd_below(5);
@@ -1138,10 +1149,10 @@ static JUNGLE_AUDIO_CODE void candy_render(int32_t *l, int32_t *r)
         int32_t t = x * 5 / 2;
         t = t > 60000 ? 60000 : t < -60000 ? -60000 : t;
         x = t * 1024 / ((32768 + (t < 0 ? -t : t)) >> 5);
-        x = x * 3 / 4;
+        x = x * 15 / 16;
     }
-    if (candy_hot && hit_age > 500U) {           /* clipped short: percussive */
-        int32_t g = 256 - (int32_t)((hit_age - 500U) >> 3);
+    if (candy_kind != CANDY_SWELL && candy_kind != CANDY_DRONE && hit_age > 300U) {   /* a hit, not a wash */
+        int32_t g = 256 - (int32_t)((hit_age - 300U) >> (candy_hot ? 3 : 4));
         x = x * (g > 0 ? g : 0) >> 8;
     }
     /* the front of the hit stands up over its body */
@@ -1326,6 +1337,14 @@ static JUNGLE_AUDIO_CODE void on_tick(void)
         if (solo_now && !ctl_solo) candy_left = 0;
         mute_now = ctl_mute;
         solo_now = ctl_solo;
+        dub_send = ctl_dub || ctl_gecho;
+        if (dub_send) {
+            unsigned sx = (unsigned)JUNGLE_RATE * 150U / (ctl_eff ? (unsigned)ctl_eff : 1600U);
+            unsigned want = sx * (ctl_gecho ? 2U : 3U);        /* 8th, or dotted 8th */
+            if (want >= DUB_SIZE - 64U) want = sx * 2U < DUB_SIZE - 64U ? sx * 2U : DUB_SIZE - 64U;
+            dub_time = want;
+            dub_gated = ctl_gecho;
+        }
     }
     if (shot_hold) --shot_hold;
     if (offset == 0 && ctl_candy && !roll_now && !snap_total) {
@@ -1341,6 +1360,7 @@ static JUNGLE_AUDIO_CODE void on_tick(void)
     }
     if (roll_now) snap_out = snap_total = 0;
     if (offset == 0 && !candy_left && !snap_total && (ctl_candy || solo_now)) candy_start(step);
+    if (offset == 0) view_candy = candy_left ? view_candy | 1U << step : view_candy & ~(1U << step);
     if (roll_now) candy_left = 0;              /* a held roll or a fill wins */
     if (roll_now || (seq_fire && s->active)) trip_left = 0;   /* a roll or a new hit ends the triplet */
     if (roll_now && !stretch_all) {
@@ -1511,7 +1531,8 @@ JUNGLE_AUDIO_CODE void jungle_render(int32_t *out, unsigned frames, uint32_t now
         for (unsigned i = 0; i < 2; ++i) if (voices[i].active) voices[i].releasing = 1;
         for (unsigned i = 0; i < 2; ++i) if (candy_voices[i].active) candy_voices[i].releasing = 1;
         candy_left = candy_rest = 0;
-        mute_now = solo_now = shot_hold = 0;
+        mute_now = solo_now = shot_hold = dub_send = 0;
+        view_candy = 0;
         snap_len = snap_in = snap_out = snap_total = 0;
         roll_now = 0;
         view_roll = -1;
@@ -1710,6 +1731,20 @@ JUNGLE_AUDIO_CODE void jungle_render(int32_t *out, unsigned frames, uint32_t now
         mix = mix * duck >> 8;
         cl += sl;
         cr += sr;
+        {   /* DUB: a worn tape, dull, saturating and unsteady. GATED: its repeats chopped into 32nds */
+            ++dub_lfo;
+            int32_t wow = (int32_t)(dub_lfo >> 9 & 63U);
+            wow = dub_gated ? 0 : wow < 32 ? wow : 63 - wow;
+            int32_t wet = dub[(dub_at - dub_time - (uint32_t)wow) & (DUB_SIZE - 1)];
+            dub_damp += (wet - dub_damp) * (dub_gated ? 200 : 110) / 256;
+            int32_t w = (dub_send ? (mix + (cl + cr) / 2) * 5 / 8 : 0) + dub_damp * (dub_gated ? 190 : 222) / 256;
+            w = w > 18000 ? 18000 + (w - 18000) / 4 : w < -18000 ? -18000 + (w + 18000) / 4 : w;
+            w = w > 30000 ? 30000 : w < -30000 ? -30000 : w;
+            dub[dub_at++ & (DUB_SIZE - 1)] = (int16_t)w;
+            int32_t open_to = !dub_gated || bar_tick % 48U < 24U ? 256 : 0;
+            dub_gate += open_to > dub_gate ? 4 : open_to < dub_gate ? -2 : 0;
+            mix += (wet * dub_gate >> 8) * 7 / 8;
+        }
         if (i < STEM_MAX) {
             stem_break[i] = mix;
             stem_candy[2 * i] = cl;
