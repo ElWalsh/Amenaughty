@@ -6,7 +6,7 @@ expect store_writes 0
 tap PLAY
 wait 500
 spin SELECT 5
-spin K4 8
+spin K3 8
 spin ALGO 1
 press SEL
 spin ALGO -3
@@ -30,7 +30,7 @@ expect transpose -3
 expect eq0 4
 expect seq 1
 shot 01-after-reboot.png
-spin K3 6
+spin K2 6
 wait 1000
 expect store_writes 1
 wait 2000
