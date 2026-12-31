@@ -176,20 +176,23 @@ enum { HIT_PLAIN, HIT_DIVE, HIT_RISE, HIT_ZAP, HIT_CRUNCH, HIT_RING, HIT_STUTTER
 static uint8_t hit_kind;
 static uint32_t hit_age, hit_rate, hit_phase, hit_step, hit_noise = 22222, hit_loop;
 static int16_t hit_mem[1024] PLAT_POOL;
-static volatile uint8_t ctl_mute, ctl_solo;
+static volatile uint8_t ctl_mute, ctl_solo, ctl_mash, ctl_trip;
+static uint8_t mash_now, trip_now, trip_at, trip_slice;
+static int8_t trip_pitch;
+static uint32_t dub_held;
 static uint8_t mute_now, solo_now, shot_hold, candy_vowel, vowel_a, vowel_b;
 static int32_t vow_low[2], vow_band[2];
 static uint32_t buzz, buzz_inc;
 static volatile uint32_t view_candy;
 static uint8_t mashing, mash_groove, mash_split;   /* CANDY SOLO: this hit is from another break */
 /* the two held echoes share one line */
-enum { DUB_SIZE = 16384 };
-static int16_t dub[DUB_SIZE] PLAT_POOL, dub_r[DUB_SIZE] PLAT_POOL;
-static int32_t dub_fb = 150, dub_damp_r, gate_now = 256;
-static volatile uint8_t ctl_dub, ctl_gecho;
-static uint8_t dub_send, dub_gated;
+enum { DUB_SIZE = 32768 };
+static int16_t dub[DUB_SIZE] PLAT_POOL;
+static int32_t dub_fb = 170;
+static volatile uint8_t ctl_dub;
+static uint8_t dub_send;
 static uint32_t dub_at, dub_time = 8000, dub_lfo;
-static int32_t dub_damp, dub_gate = 256;
+static int32_t dub_damp;
 static int32_t tr_peak, tr_l1, tr_l2, tr_h1, tr_h2, boom_in, boom_lp, boom_bp;
 /* sparkles: little glassy pings, each placed round the head (the far ear a little later and quieter) */
 enum { SPARKS = 4, SPARK_RING = 64 };
@@ -553,9 +556,10 @@ void jungle_roll(unsigned key)
 void jungle_roll_off(void) { ctl_roll = 0; }
 void jungle_break_mute(int on) { ctl_mute = on != 0; }
 void jungle_candy_solo(int on) { ctl_solo = on != 0; }
+void jungle_mash(int on) { ctl_mash = on != 0; }
 int jungle_candy_active(void) { return candy_left > 0; }
 uint32_t jungle_candy_steps(void) { return view_candy; }
-void jungle_echo_keys(int tape, int gated) { ctl_dub = tape != 0; ctl_gecho = gated != 0; }
+void jungle_echo_keys(int tape, int triplet) { ctl_dub = tape != 0; ctl_trip = triplet != 0; }
 void jungle_one_shot(unsigned slice)
 {
     if (slice < JUNGLE_SLICES)
@@ -630,29 +634,6 @@ static JUNGLE_AUDIO_CODE void generate(void)
     /* TRIPLETS knob: a half bar (never the first) takes one slower cross-rhythm in place of its own hits. Three in
      * four are dotted 8ths, one hit on 16ths 1, 4 and 7; the rest are 8th triplets, one hit three times over a beat.
      * (At 0 no random number is drawn, so the patterns are as before.) */
-    /* TRIPLETS: turnarounds only, on the backbeat, and the same each loop, so they read as part of the groove.
-     * Low: 8th triplets on the last beat of the second bar. Middle: on the last beat of both bars. High: the
-     * second bar ends with its last half as 3+3+2 (dotted) instead. */
-    if (triplets) {
-        unsigned beats[2] = {28U, 12U};
-        unsigned count = triplets > 42U ? 2U : 1U;
-        for (unsigned n = 0; n < count; ++n) {
-            unsigned at = beats[n];
-            if (n == 0U && triplets > 84U) {
-                struct jungle_step hit = steps[28];
-                hit.active = 1;
-                for (unsigned k = 0; k < 8U; ++k) {
-                    steps[24U + k] = hit;
-                    steps[24U + k].active = k == 0U || k == 3U || k == 6U;
-                }
-                continue;
-            }
-            steps[at].active = 1;
-            steps[at].triplet = 1;
-            for (unsigned k = 1; k < 4U; ++k)
-                steps[at + k].active = 0;
-        }
-    }
     /* The flip: on the "and" of beat 3 the break starts again from the top (its kick) and plays on to the
      * end of the bar; the next bar is itself again. A chance per bar that follows the variation: never at
      * 0 (the straight break stays straight), one in four at the middle, one in two at the top. */
@@ -1349,18 +1330,26 @@ static JUNGLE_AUDIO_CODE void on_tick(void)
         if (solo_now && !ctl_solo) candy_left = 0;
         mute_now = ctl_mute;
         solo_now = ctl_solo;
-        if (solo_now) candy_left = 0;
-        dub_send = ctl_dub || ctl_gecho;
+        mash_now = ctl_mash;
+        if (mash_now && !solo_now) candy_left = 0;
+        if (ctl_trip && !trip_now) {             /* the hit under the key, three to the beat */
+            const struct jungle_step *h = &steps[bar_tick / JUNGLE_TICKS];
+            trip_slice = h->active ? h->slice : last_slice;
+            trip_pitch = h->active ? h->pitch : 0;
+            trip_at = 0;
+            candy_left = 0;
+        }
+        trip_now = ctl_trip;
+        dub_send = ctl_dub;
         if (dub_send) {
             unsigned sx = (unsigned)JUNGLE_RATE * 150U / (ctl_eff ? (unsigned)ctl_eff : 1600U);
-            unsigned want = sx * (ctl_gecho ? 2U : 3U);        /* 8th, or dotted 8th */
-            if (want >= DUB_SIZE - 64U) want = sx * 2U < DUB_SIZE - 64U ? sx * 2U : DUB_SIZE - 64U;
-            dub_time = want;
-            dub_gated = ctl_gecho;
+            unsigned want = sx * 6U;                     /* a dotted quarter; a slow tempo: a quarter */
+            if (want > DUB_SIZE - 800U) want = sx * 4U;
+            dub_time = want < DUB_SIZE - 800U ? want : DUB_SIZE - 800U;
         }
     }
     if (shot_hold) --shot_hold;
-    if (offset == 0 && ctl_candy && !roll_now && !snap_total && !solo_now) {
+    if (offset == 0 && ctl_candy && !roll_now && !snap_total && !solo_now && !mash_now && !trip_now) {
         unsigned sixteenth = (unsigned)JUNGLE_RATE * 150U / (ctl_eff ? (unsigned)ctl_eff : 1600U);
         unsigned steps = sixteenth * 2U <= SNAP_SIZE ? 2U : 1U;
         if ((step & 15U) == 16U - steps && !candy_left && snap_len >= sixteenth * steps &&
@@ -1372,20 +1361,24 @@ static JUNGLE_AUDIO_CODE void on_tick(void)
         }
     }
     if (roll_now) snap_out = snap_total = 0;
-    if (offset == 0 && !candy_left && !snap_total && ctl_candy && !solo_now) candy_start(step);
-    if (offset == 0) view_candy = candy_left || solo_now ? view_candy | 1U << step : view_candy & ~(1U << step);
+    if (offset == 0 && !candy_left && !snap_total && !trip_now && ((ctl_candy && !mash_now) || solo_now)) candy_start(step);
+    if (offset == 0) view_candy = candy_left ? view_candy | 1U << step : view_candy & ~(1U << step);
     if (roll_now) candy_left = 0;              /* a held roll or a fill wins */
     if (roll_now || (seq_fire && s->active)) trip_left = 0;   /* a roll or a new hit ends the triplet */
     if (roll_now && !stretch_all) {
         if (roll_wait == 0) fire_roll();
         --roll_wait;
         if (roll_elapsed < 0xffffU) ++roll_elapsed;
+    } else if (trip_now) {                     /* OP6: triplets */
+        if (!trip_at) trigger(trip_slice, trip_pitch, FULL, 4U * JUNGLE_TICKS / 3U, FULL, 0);
+        trip_at = (uint8_t)((trip_at + 1U) % (4U * JUNGLE_TICKS / 3U));
+        trip_left = 0;
     } else if (candy_left) {                   /* the break is out: only the burst sounds */
         candy_fire();
         ++candy_at;
         --candy_left;
         trip_left = 0;
-    } else if (solo_now && !shot_hold) {       /* CANDY SOLO: the mash-up in the break's place */
+    } else if (mash_now && !shot_hold) {       /* MASH: the mash-up in the break's place */
         if (offset == 0) mash_hit(step);
         trip_left = 0;
     } else if (seq_fire && s->active && !shot_hold) {
@@ -1547,7 +1540,7 @@ JUNGLE_AUDIO_CODE void jungle_render(int32_t *out, unsigned frames, uint32_t now
         for (unsigned i = 0; i < 2; ++i) if (voices[i].active) voices[i].releasing = 1;
         for (unsigned i = 0; i < 2; ++i) if (candy_voices[i].active) candy_voices[i].releasing = 1;
         candy_left = candy_rest = 0;
-        mute_now = solo_now = shot_hold = dub_send = 0;
+        mute_now = solo_now = mash_now = trip_now = shot_hold = dub_send = 0;
         view_candy = 0;
         snap_len = snap_in = snap_out = snap_total = 0;
         roll_now = 0;
@@ -1748,44 +1741,29 @@ JUNGLE_AUDIO_CODE void jungle_render(int32_t *out, unsigned frames, uint32_t now
         cl += sl;
         cr += sr;
         int32_t echo_wl, echo_wr;
-        {   /* OP5, DUB: a worn tape either side of the head, a little apart in time and wobbling against each other;
-             * the longer it is held the more it feeds back. OP6, GATE: the sound chopped on the grid, into a short
-             * spread tail. */
+        {   /* OP5, DUB: a worn tape. The longer it is held, the faster its feedback climbs, into howling in some
+             * two seconds. Both sides repeat together; a copy 11 ms behind, added on the left and taken off the
+             * right, throws it wide (and vanishes again in mono). */
             ++dub_lfo;
-            int32_t wow = (int32_t)(dub_lfo >> 8 & 255U);
-            wow = wow < 128 ? wow : 255 - wow;                              /* 0 .. 127 */
-            if (!(dub_lfo & 511U)) {                                        /* some 3 s from start to howling */
-                if (dub_send && !dub_gated) dub_fb += dub_fb < 268;
-                else dub_fb = 160;
+            int32_t wow = (int32_t)(dub_lfo >> 9 & 127U);
+            wow = wow < 64 ? wow : 127 - wow;
+            if (!(dub_lfo & 511U)) {
+                if (dub_send) {
+                    if (dub_held < 400U) ++dub_held;
+                } else dub_held = 0;
+                uint32_t up = 170U + dub_held * dub_held / 300U;
+                dub_fb = (int32_t)(up < 300U ? up : 300U);
             }
-            if (dub_gated) {                                                /* the gate: 16ths, long and short */
-                unsigned pos = bar_tick % 192U;
-                int32_t open_to = !dub_send || pos < 30U || (pos >= 48U && pos < 66U) || (pos >= 96U && pos < 126U) ||
-                                  (pos >= 144U && pos < 156U) || (pos >= 168U && pos < 180U) ? 256 : 0;
-                gate_now += open_to > gate_now ? 16 : open_to < gate_now ? -4 : 0;
-                mix = mix * gate_now >> 8;
-                cl = cl * gate_now >> 8;
-                cr = cr * gate_now >> 8;
-            }
-            uint32_t tl = dub_gated ? 1499U : dub_time - (uint32_t)wow / 2U;
-            uint32_t tr = dub_gated ? 2111U : dub_time + 700U + (uint32_t)wow / 2U;     /* 16 ms wider */
-            if (tr >= DUB_SIZE) tr = DUB_SIZE - 1U;
-            int32_t l = dub[(dub_at - tl) & (DUB_SIZE - 1)], r = dub_r[(dub_at - tr) & (DUB_SIZE - 1)];
-            dub_damp += (l - dub_damp) * (dub_gated ? 180 : 120) / 256;
-            dub_damp_r += (r - dub_damp_r) * (dub_gated ? 180 : 90) / 256;  /* the right one duller */
-            int32_t in = dub_send ? (mix + (cl + cr) / 2) * (dub_gated ? 3 : 5) / 8 : 0;
-            int32_t fb = dub_gated ? 175 : dub_fb;
-            int32_t w[2] = {in + dub_damp * fb / 256, in + dub_damp_r * fb / 256};
-            for (unsigned c = 0; c < 2; ++c) {
-                int32_t x = w[c];
-                x = x > 16000 ? 16000 + (x - 16000) / 5 : x < -16000 ? -16000 + (x + 16000) / 5 : x;
-                w[c] = x > 26000 ? 26000 : x < -26000 ? -26000 : x;
-            }
-            dub[dub_at & (DUB_SIZE - 1)] = (int16_t)w[0];
-            dub_r[dub_at++ & (DUB_SIZE - 1)] = (int16_t)w[1];
-            int32_t side = (l - r) / 2;                                     /* push the sides out */
-            echo_wl = (l + side) * 5 / 8;
-            echo_wr = (r - side) * 5 / 8;
+            uint32_t at = dub_at - dub_time - (uint32_t)wow / 2U;
+            int32_t wet = dub[at & (DUB_SIZE - 1)];
+            int32_t late = dub[(at - 500U) & (DUB_SIZE - 1)];
+            dub_damp += (wet - dub_damp) * 110 / 256;
+            int32_t w = (dub_send ? (mix + (cl + cr) / 2) * 5 / 8 : 0) + dub_damp * dub_fb / 256;
+            w = w > 16000 ? 16000 + (w - 16000) / 5 : w < -16000 ? -16000 + (w + 16000) / 5 : w;
+            w = w > 24000 ? 24000 : w < -24000 ? -24000 : w;
+            dub[dub_at++ & (DUB_SIZE - 1)] = (int16_t)w;
+            echo_wl = (wet + late * 7 / 8) * 5 / 8;
+            echo_wr = (wet - late * 7 / 8) * 5 / 8;
         }
         if (i < STEM_MAX) {
             stem_break[2 * i] = mix + echo_wl;

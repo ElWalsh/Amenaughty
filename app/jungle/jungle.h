@@ -182,9 +182,10 @@ void jungle_limiter(unsigned amount);
 /* Held keys, both acting on the next 8th: the break cut out, and CANDY without a gap. */
 void jungle_break_mute(int on);
 void jungle_candy_solo(int on);
+void jungle_mash(int on);                       /* held: the breaks mashed up */
 int jungle_candy_active(void);
 uint32_t jungle_candy_steps(void);              /* bit per step: CANDY took it, the last time round */
-void jungle_echo_keys(int tape, int gated);     /* held: a dub tape echo, a gated echo */
+void jungle_echo_keys(int tape, int triplet);   /* held: a dub tape echo; triplet repeats */
 void jungle_transients(unsigned amount);
 void jungle_pattern_made(unsigned *rhythm, unsigned *warp);
 int jungle_roll_active(void);         /* roll key while sounding, else -1 */
