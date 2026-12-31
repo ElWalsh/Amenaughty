@@ -6,7 +6,7 @@
  *   white keys (hold)  rolls and effects, last held wins     black keys 1-8  one-shot hits
  *   top three black keys (hold)  C# feedback at 75%, D# LO-FI at its most, F# an octave down: the knobs'
  *                                values again on release; the SEQ fill picks these too
- *   K1 VARIATION  K2 TRIPLETS  K3 WARP  K4 CANDY
+ *   K1 VARIATION  K2 (free)  K3 WARP  K4 CANDY
  *   PRESET the break (the built-in ones, then your own: user_breaks.c)  ALGORITHM transpose (down)
  *   SELECT tempo (1 BPM; SEL held: 0.1)  SEL + OCT- / OCT+ 0.1 BPM  OCT- / OCT+ halve / double tempo
  *   PLAY start/stop  REC freeze  SEQ fill  HOME straight break
@@ -593,14 +593,15 @@ static void keys_input(uint32_t keys, uint32_t btn)
             if (down >> BLACK[i] & 1u)
                 jungle_one_shot(b->shots[i]);
         jungle_break_mute((int)(keys >> BLACK[6] & 1u));      /* PIT */
-        jungle_candy_solo((int)(keys >> BLACK[7] & 1u));      /* GLO */
-        jungle_echo_keys((int)(keys >> BLACK[4] & 1u), (int)(keys >> BLACK[5] & 1u));   /* OP5, OP6 */
+        jungle_mash((int)(keys >> BLACK[7] & 1u));            /* GLO */
+        jungle_candy_solo((int)(keys >> BLACK[8] & 1u));      /* MONO */
+        jungle_echo_keys((int)(keys >> BLACK[4] & 1u), (int)(keys >> BLACK[5] & 1u));   /* OP5 dub, OP6 triplets */
     }
     {                                        /* the top three black keys: instant effects while held */
-        uint32_t mask = 0;
-        for (i = 0; i < 3u; i++)
-                if (keys >> BLACK[8u + i] & 1u)
-                    mask |= 1u << i;
+        uint32_t mask = 0;                   /* POLY: feedback; the key after it: LO-FI MAX */
+        for (i = 0; i < 2u; i++)
+            if (keys >> BLACK[9u + i] & 1u)
+                mask |= 1u << i;
         jungle_instant(mask);
     }
 }
@@ -754,8 +755,6 @@ static void encoders_input(uint32_t btn, uint32_t now)
     } else {
         if (e[EN_K1])
             jungle_variation(st.rhythm = turn(st.rhythm, e[EN_K1]));
-        if (e[EN_K2])
-            jungle_triplets(st.triplets = turn(st.triplets, e[EN_K2]));
         if (e[EN_K3])
             jungle_warp(st.warp = turn(st.warp, e[EN_K3]));
         if (e[EN_K4])
@@ -824,9 +823,9 @@ static void lights(void)
     }
     if (roll >= 0)
         mid |= 1u << WHITE[roll];
-    for (i = 0; i < 3u; i++)
+    for (i = 0; i < 2u; i++)
         if (jungle_instant_active() >> i & 1u)
-            mid |= 1u << BLACK[8u + i];
+            mid |= 1u << BLACK[9u + i];
     int candy = jungle_playing() && jungle_candy_active();   /* red and green together: orange */
     if (candy)
         btn |= 1u << B_PLAY | LED_PLAY_GREEN;
@@ -1106,11 +1105,13 @@ static void draw(void)
     if (roll >= 0)
         state_name(ROLL_NAME[roll], "", now);
     else if (ui.keys >> BLACK[7] & 1u)
+        cv_text(6, 0, &FONT_M, "MASH", C_ORANGE);
+    else if (ui.keys >> BLACK[8] & 1u)
         cv_text(6, 0, &FONT_M, "CANDY SOLO", C_ORANGE);
     else if (ui.keys >> BLACK[6] & 1u)
         cv_text(6, 0, &FONT_M, "BREAK MUTE", C_RED);
     else if (ui.keys >> BLACK[5] & 1u)
-        cv_text(6, 0, &FONT_M, "GATE", C_CYAN);
+        cv_text(6, 0, &FONT_M, "TRIPLETS", C_CYAN);
     else if (ui.keys >> BLACK[4] & 1u)
         cv_text(6, 0, &FONT_M, "DUB ECHO", C_CYAN);
     else if (jungle_instant_active()) {      /* the first of them by name, + if there are more */
@@ -1167,8 +1168,6 @@ static void draw(void)
         jungle_pattern_made(&made_rhythm, &made_warp);
         int_text((int32_t)st.rhythm, t);
         value_note(6, 46, "VARIATION", t, st.rhythm, 0, jungle_playing() && st.rhythm != made_rhythm ? wait : 0);
-        int_text((int32_t)st.triplets, t);
-        value_note(64, 46, "TRIPLETS", t, st.triplets, 0, jungle_playing() && st.triplets != jungle_triplets_made() ? wait : 0);
         int_text((int32_t)st.warp, t);
         value_note(122, 46, "WARP", t, st.warp, 0, jungle_playing() && st.warp != made_warp ? wait : 0);
         int_text((int32_t)st.candy, t);
