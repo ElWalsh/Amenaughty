@@ -173,6 +173,9 @@ int jungle_current_slice(void);       /* the slice sounding (the last hit, rolls
 unsigned jungle_triplets_made(void);
 /* CANDY amount 0..127: how often the break drops out for a burst of scattered, mangled hits. */
 void jungle_candy(unsigned amount);
+/* KICK 0..127 (0: off; up the knob, harder and more distorted) and its level. */
+void jungle_kick(unsigned amount);
+void jungle_kick_volume(unsigned amount);
 /* The breaks CANDY may take its hits from: call again whenever the list changes. */
 void jungle_candy_bank_clear(void);
 void jungle_candy_bank_add(const uint8_t *data, unsigned frames, const uint8_t *shots);

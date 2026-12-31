@@ -145,6 +145,10 @@ static volatile uint8_t ctl_filter = FILTER_OPEN;
 static volatile uint8_t ctl_triplets, view_made_triplets;
 static uint8_t trip_left, trip_wait;
 static volatile uint8_t ctl_candy;
+/* KICK: an 808-style drum on every beat, synthesised; the rest of the mix pumps out of its way */
+static volatile uint8_t ctl_kick, ctl_kick_vol = 100;
+static uint32_t kick_phase, kick_inc, kick_age = 1U << 30, kick_hold, pump_hold, pump_len;
+static int32_t kick_env, pump_now, kick_low;
 static uint16_t candy_left, candy_at;          /* ticks left of the burst, ticks into it */
 static uint8_t candy_kind, candy_every, candy_slice, candy_rest;
 static uint16_t candy_mask;
@@ -443,6 +447,8 @@ void jungle_filter(unsigned value) { ctl_filter = clamp127(value); }
 void jungle_warp(unsigned amount) { ctl_warp = clamp127(amount); }
 void jungle_triplets(unsigned amount) { ctl_triplets = clamp127(amount); }
 void jungle_candy(unsigned amount) { ctl_candy = clamp127(amount); }
+void jungle_kick(unsigned amount) { ctl_kick = clamp127(amount); }
+void jungle_kick_volume(unsigned amount) { ctl_kick_vol = clamp127(amount); }
 void jungle_limiter(unsigned amount) { ctl_limit = (int32_t)clamp127(amount); }
 void jungle_transients(unsigned amount) { ctl_trans = (int32_t)clamp127(amount); }
 void jungle_candy_bank_clear(void) { bank_n = 0; }
@@ -1262,6 +1268,59 @@ static JUNGLE_AUDIO_CODE void mash_hit(unsigned step)
     mashing = 0;
 }
 
+static JUNGLE_AUDIO_CODE void kick_hit(void)
+{
+    unsigned a = ctl_kick;
+    unsigned sixteenth = (unsigned)JUNGLE_RATE * 150U / (ctl_eff ? (unsigned)ctl_eff : 1600U);
+    kick_age = 0;
+    kick_phase = 0;
+    kick_env = 32767;
+    kick_inc = (250U + a * 2U) * 97392U;                  /* falls from here to 50 Hz */
+    kick_hold = 1500U + a * 36U;                          /* longer and fatter up the knob */
+    pump_len = sixteenth * 3U;                            /* the mix is back by three quarters of the beat */
+    pump_hold = pump_len / 4U;
+}
+
+/* one sample of the drum, and how far the rest is held down (0..256) */
+static JUNGLE_AUDIO_CODE int32_t kick_render(int32_t *held)
+{
+    *held = 0;
+    if (kick_age >= (1U << 30)) return 0;
+    int32_t amount = ctl_kick, vol = ctl_kick_vol;
+    kick_phase += kick_inc;
+    uint32_t floor = 50U * 97392U;
+    if (kick_inc > floor) kick_inc -= (kick_inc - floor) >> (amount > 90 ? 10 : 9);
+    int32_t t = (int32_t)kick_phase >> 16, a = t < 0 ? -t : t;
+    int32_t y = (t * (32768 - a)) >> 13;                  /* near enough a sine */
+    if (kick_age > kick_hold) kick_env -= (kick_env >> 10) + 1;
+    if (kick_env < 0) kick_env = 0;
+    int32_t x = y * kick_env >> 15;
+    if (kick_age < 90U) x += (y > 0 ? 6000 : -6000) * (int32_t)(90U - kick_age) / 90;   /* the beater */
+    int32_t drive = 256 + amount * amount * 3072 / (127 * 127);          /* up to 13 times */
+    int32_t d = (x >> 4) * drive >> 4;
+    d = d > 200000 ? 200000 : d < -200000 ? -200000 : d;
+    int32_t mag = d < 0 ? -d : d;
+    x = d * 1024 / ((32768 + mag) >> 5);                  /* soft curve */
+    x = x * 3 / 2;
+    int32_t top = 24000 - (amount > 80 ? (amount - 80) * 120 : 0);       /* gabber: the tops sheared off */
+    x = x > top ? top : x < -top ? -top : x;
+    if (amount > 80) x = x * 24000 / top;
+    if (amount < 8) x = x * amount / 8;
+    x = x * vol / 127;
+    /* the pump: down in a millisecond or two, back on a curve */
+    int32_t want = 0;
+    if (kick_age < pump_hold) want = 256;
+    else if (kick_age < pump_len) {
+        int32_t left = (int32_t)((pump_len - kick_age) * 256U / (pump_len - pump_hold));
+        want = left * left >> 8;
+    }
+    pump_now += want > pump_now ? 4 : want < pump_now ? -1 : 0;
+    if (pump_now > 256) pump_now = 256;
+    *held = pump_now * (vol < 64 ? vol : 64) / 64 * 220 / 256;            /* at most 17 dB down */
+    if (++kick_age >= pump_len && !kick_env) kick_age = 1U << 30;
+    return x;
+}
+
 static JUNGLE_AUDIO_CODE void on_tick(void)
 {
     if (pend_on && real_u % REAL_BAR == 0) {   /* the clock's next bar: the time waiting comes in, and the pattern
@@ -1349,6 +1408,7 @@ static JUNGLE_AUDIO_CODE void on_tick(void)
         }
     }
     if (shot_hold) --shot_hold;
+    if (ctl_kick && !(bar_tick % BEAT_TICKS)) kick_hit();
     if (offset == 0 && ctl_candy && !roll_now && !snap_total && !solo_now && !mash_now && !trip_now) {
         unsigned sixteenth = (unsigned)JUNGLE_RATE * 150U / (ctl_eff ? (unsigned)ctl_eff : 1600U);
         unsigned steps = sixteenth * 2U <= SNAP_SIZE ? 2U : 1U;
@@ -1765,14 +1825,26 @@ JUNGLE_AUDIO_CODE void jungle_render(int32_t *out, unsigned frames, uint32_t now
             echo_wl = (wet + late * 7 / 8) * 5 / 8;
             echo_wr = (wet - late * 7 / 8) * 5 / 8;
         }
+        int32_t held;
+        int32_t kick = kick_render(&held);
+        kick_low += mul_shr((mix << 8) - kick_low, 620, 15);          /* 130 Hz */
+        if (ctl_kick && ctl_kick_vol) mix -= (kick_low >> 8) * 3 / 4;   /* the break's own bass makes room */
+        if (held) {
+            int32_t g = 256 - held;
+            mix = mix * g >> 8;
+            cl = cl * g >> 8;
+            cr = cr * g >> 8;
+            echo_wl = echo_wl * g >> 8;
+            echo_wr = echo_wr * g >> 8;
+        }
         if (i < STEM_MAX) {
             stem_break[2 * i] = mix + echo_wl;
             stem_break[2 * i + 1] = mix + echo_wr;
             stem_candy[2 * i] = cl;
             stem_candy[2 * i + 1] = cr;
         }
-        out[2 * i] += ceiling(mix + cl + echo_wl) << 7;
-        out[2 * i + 1] += ceiling(mix + cr + echo_wr) << 7;
+        out[2 * i] += ceiling(mix + cl + echo_wl + kick) << 7;
+        out[2 * i + 1] += ceiling(mix + cr + echo_wr + kick) << 7;
 #ifdef JUNGLE_TRACE
         ++jungle_host_frame;
 #endif
