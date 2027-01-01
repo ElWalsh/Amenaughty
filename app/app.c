@@ -153,7 +153,7 @@ static struct {
 
 static const uint8_t WHITE[16] = PLAT_WHITE_KEYS, BLACK[11] = PLAT_BLACK_KEYS;
 static const char *const ROLL_NAME[16] = {
-    "1/4 REPEAT", "BUILD", "STRETCH", "ECHO", "1/8 REPEAT", "SNARE RUSH", "ODD 7/8", "1/8 SHRINK",
+    "1/4 REPEAT", "BUILD", "STRETCH", "ECHO", "1/8 REPEAT", "1/8 DOWN", "ODD 7/8", "1/8 SHRINK",
     "1/16 REPEAT", "1/16 DOWN", "1/16 UP", "1/16 SHRINK", "1/32 REPEAT", "1/32 DOWN", "1/32 UP", "1/32 SHRINK"};
 static const char *const INSTANT_NAME[4] = {"FEEDBACK 75%", "LO-FI MAX", "OCTAVE DOWN", "FILTER SWEEP"};
 static const char *const NOTE_NAME[12] = {"C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"};
@@ -464,22 +464,6 @@ static void preset_load(uint32_t at)
     preset_name(q, t);
     app_say("PRESET", t);
 }
-/* OP6: a snare rush while held; let go and the next preset comes in on the next bar */
-static void transition_key(int held)
-{
-    static int was, due, last;
-    int step = jungle_current_step();
-    if (was && !held && user_order.presets)
-        due = 1, last = step;
-    was = held;
-    if (!due)
-        return;
-    if (!jungle_playing() || (step >= 0 && step != last && !(step & 15))) {
-        due = 0;
-        preset_load((uint32_t)((preset_at + 1) % (int)user_order.presets));
-    }
-    last = step;
-}
 static void preset_save_button(void)
 {
     uint32_t n = user_order.presets;
@@ -612,7 +596,7 @@ static void keys_input(uint32_t keys, uint32_t btn)
         jungle_echo_keys((int)(keys >> BLACK[9] & 1u), (int)(keys >> BLACK[4] & 1u));  /* POLY dub, OP5 triplets */
         jungle_mash((int)(keys >> BLACK[8] & 1u));                                     /* MONO */
         jungle_break_mute((int)(keys >> BLACK[10] & 1u));                              /* the last one */
-        transition_key((int)(keys >> BLACK[5] & 1u));                                  /* OP6 */
+        jungle_candy_solo((int)(keys >> BLACK[5] & 1u));                               /* OP6 */
     }
     {                                        /* the top three black keys: instant effects while held */
         uint32_t mask = (keys >> BLACK[7] & 1u) |              /* GLO: feedback */
@@ -1130,7 +1114,7 @@ static void draw(void)
     else if (ui.keys >> BLACK[9] & 1u)
         cv_text(6, 0, &FONT_M, "DUB ECHO", C_CYAN);
     else if (ui.keys >> BLACK[5] & 1u)
-        cv_text(6, 0, &FONT_M, "TRANSITION", C_ORANGE);
+        cv_text(6, 0, &FONT_M, "CANDY SOLO", C_ORANGE);
     else if (ui.keys >> BLACK[3] & 1u)
         cv_text(6, 0, &FONT_M, "CHOP CHAOS", C_ORANGE);
     else if (ui.keys >> BLACK[4] & 1u)
