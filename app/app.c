@@ -38,7 +38,7 @@ static uint32_t now_ticks(void) { return plat_ticks24(); }
 /* USB channels 3-4: the break alone; 5-6: CANDY alone. At the level they have in the mix on 1-2. */
 static void usb_parts(uint32_t n, uint32_t master_q12)
 {
-#if FM1B_UAC_CH >= 6
+#if FM1B_UAC_CH >= 8
     const int32_t *brk, *candy;
     unsigned max;
     uint32_t off = 0, run, j, c;
@@ -48,8 +48,9 @@ static void usb_parts(uint32_t n, uint32_t master_q12)
         if (!p)
             return;
         for (j = 0; j < run && off < n && off < max; j++, off++, p += PLAT_USB_CH_STRIDE) {
-            int32_t v[4] = {brk[2u * off], brk[2u * off + 1u], candy[2u * off], candy[2u * off + 1u]};
-            for (c = 0; c < 4u; c++) {
+            const int32_t *kick = jungle_stem_kick();
+            int32_t v[6] = {brk[2u * off], brk[2u * off + 1u], candy[2u * off], candy[2u * off + 1u], kick[off], kick[off]};
+            for (c = 0; c < 6u; c++) {
                 int32_t x = mul_shr(v[c] << 7, (int32_t)master_q12, 12) >> 8;
                 p[c] = (int16_t)(x > 32767 ? 32767 : x < -32768 ? -32768 : x);
             }
@@ -152,7 +153,7 @@ static struct {
 
 static const uint8_t WHITE[16] = PLAT_WHITE_KEYS, BLACK[11] = PLAT_BLACK_KEYS;
 static const char *const ROLL_NAME[16] = {
-    "1/4 REPEAT", "BUILD", "STRETCH", "ECHO", "1/8 REPEAT", "1/8 DOWN", "1/8 UP", "1/8 SHRINK",
+    "1/4 REPEAT", "BUILD", "STRETCH", "ECHO", "1/8 REPEAT", "SNARE RUSH", "ODD 7/8", "1/8 SHRINK",
     "1/16 REPEAT", "1/16 DOWN", "1/16 UP", "1/16 SHRINK", "1/32 REPEAT", "1/32 DOWN", "1/32 UP", "1/32 SHRINK"};
 static const char *const INSTANT_NAME[4] = {"FEEDBACK 75%", "LO-FI MAX", "OCTAVE DOWN", "FILTER SWEEP"};
 static const char *const NOTE_NAME[12] = {"C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"};
@@ -456,13 +457,28 @@ static void preset_load(uint32_t at)
     if (b < 0)
         return;
     prefs_give(&q->p);
-    if (st.external)                           /* the outside clock keeps the tempo */
-        st.tempo = tempo;
+    st.tempo = tempo;                          /* a preset never changes the tempo */
     select_break((unsigned)b);
     apply_all();
     preset_at = (int)at;
     preset_name(q, t);
     app_say("PRESET", t);
+}
+/* OP6: a snare rush while held; let go and the next preset comes in on the next bar */
+static void transition_key(int held)
+{
+    static int was, due, last;
+    int step = jungle_current_step();
+    if (was && !held && user_order.presets)
+        due = 1, last = step;
+    was = held;
+    if (!due)
+        return;
+    if (!jungle_playing() || (step >= 0 && step != last && !(step & 15))) {
+        due = 0;
+        preset_load((uint32_t)((preset_at + 1) % (int)user_order.presets));
+    }
+    last = step;
 }
 static void preset_save_button(void)
 {
@@ -589,19 +605,18 @@ static void keys_input(uint32_t keys, uint32_t btn)
     }
     {                                        /* one-shots on the first eight black keys: the break's own */
         const struct jungle_break *b = break_at(st.brk);
-        for (i = 0; b && i < 4u; i++)
+        for (i = 0; b && i < 3u; i++)
             if (down >> BLACK[i] & 1u)
                 jungle_one_shot(b->shots[i]);
-        jungle_break_mute((int)(keys >> BLACK[6] & 1u));      /* PIT */
-        jungle_mash((int)(keys >> BLACK[7] & 1u));            /* GLO */
-        jungle_candy_solo((int)(keys >> BLACK[8] & 1u));      /* MONO */
-        jungle_echo_keys((int)(keys >> BLACK[4] & 1u), (int)(keys >> BLACK[5] & 1u));   /* OP5 dub, OP6 triplets */
+        jungle_chaos((int)(keys >> BLACK[3] & 1u));                                    /* OP4 */
+        jungle_echo_keys((int)(keys >> BLACK[9] & 1u), (int)(keys >> BLACK[4] & 1u));  /* POLY dub, OP5 triplets */
+        jungle_mash((int)(keys >> BLACK[8] & 1u));                                     /* MONO */
+        jungle_break_mute((int)(keys >> BLACK[10] & 1u));                              /* the last one */
+        transition_key((int)(keys >> BLACK[5] & 1u));                                  /* OP6 */
     }
     {                                        /* the top three black keys: instant effects while held */
-        uint32_t mask = 0;                   /* POLY: feedback; the key after it: LO-FI MAX */
-        for (i = 0; i < 2u; i++)
-            if (keys >> BLACK[9u + i] & 1u)
-                mask |= 1u << i;
+        uint32_t mask = (keys >> BLACK[7] & 1u) |              /* GLO: feedback */
+                        (keys >> BLACK[6] & 1u) << 1;          /* PIT: LO-FI MAX */
         jungle_instant(mask);
     }
 }
@@ -821,7 +836,7 @@ static void lights(void)
     if (slice >= 0) {
         const struct jungle_break *b = break_at(st.brk);
         mid |= 1u << WHITE[slice];
-        for (i = 0; b && i < 4u; i++)        /* and the black one-shot keys that play this slice */
+        for (i = 0; b && i < 3u; i++)        /* and the black one-shot keys that play this slice */
             if (b->shots[i] == (uint8_t)slice)
                 mid |= 1u << BLACK[i];
     }
@@ -829,7 +844,7 @@ static void lights(void)
         mid |= 1u << WHITE[roll];
     for (i = 0; i < 2u; i++)
         if (jungle_instant_active() >> i & 1u)
-            mid |= 1u << BLACK[9u + i];
+            mid |= 1u << BLACK[7u - i];
     int candy = jungle_playing() && jungle_candy_active();   /* red and green together: orange */
     if (candy)
         btn |= 1u << B_PLAY | LED_PLAY_GREEN;
@@ -1108,16 +1123,18 @@ static void draw(void)
     }
     if (roll >= 0)
         state_name(ROLL_NAME[roll], "", now);
-    else if (ui.keys >> BLACK[7] & 1u)
-        cv_text(6, 0, &FONT_M, "MASH", C_ORANGE);
     else if (ui.keys >> BLACK[8] & 1u)
-        cv_text(6, 0, &FONT_M, "CANDY SOLO", C_ORANGE);
-    else if (ui.keys >> BLACK[6] & 1u)
+        cv_text(6, 0, &FONT_M, "MASH", C_ORANGE);
+    else if (ui.keys >> BLACK[10] & 1u)
         cv_text(6, 0, &FONT_M, "BREAK MUTE", C_RED);
-    else if (ui.keys >> BLACK[5] & 1u)
-        cv_text(6, 0, &FONT_M, "TRIPLETS", C_CYAN);
-    else if (ui.keys >> BLACK[4] & 1u)
+    else if (ui.keys >> BLACK[9] & 1u)
         cv_text(6, 0, &FONT_M, "DUB ECHO", C_CYAN);
+    else if (ui.keys >> BLACK[5] & 1u)
+        cv_text(6, 0, &FONT_M, "TRANSITION", C_ORANGE);
+    else if (ui.keys >> BLACK[3] & 1u)
+        cv_text(6, 0, &FONT_M, "CHOP CHAOS", C_ORANGE);
+    else if (ui.keys >> BLACK[4] & 1u)
+        cv_text(6, 0, &FONT_M, "TRIPLETS", C_CYAN);
     else if (jungle_instant_active()) {      /* the first of them by name, + if there are more */
         unsigned fx = jungle_instant_active(), k = fx & 1u ? 0u : fx & 2u ? 1u : fx & 4u ? 2u : 3u;
         state_name(INSTANT_NAME[k], fx & ~(1u << k) ? "+" : "", now);
