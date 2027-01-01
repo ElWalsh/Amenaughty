@@ -29,7 +29,7 @@ The most difficult part of using Amenaughty should be choosing your breaks wisel
 
 ## White keys
 
-Hold for stutters, rolls, stretch and echo. The sixth is a **snare rush**, and the seventh cuts the loop to **7/8**. They also work on the break that Mash is playing.
+Hold for stutters, rolls, stretch and echo. The seventh cuts the loop to **7/8**. They also work on the break that Mash is playing.
 
 ## Black keys
 
@@ -40,7 +40,7 @@ In order from the left.
 | **OP1–OP3** | Single hits: kick, snare, kick |
 | **OP4** (hold) | Chop chaos: wilder the longer you hold |
 | **OP5** (hold) | Triplet repeat |
-| **OP6** (hold) | Transition: snare rush, then the next preset on the next bar |
+| **OP6** (hold) | Candy solo: constant Candy in place of the break |
 | **PIT** (hold) | Lo-fi max |
 | **GLO** (hold) | Feedback |
 | **MONO** (hold) | Mash: a mix of all your breaks |
