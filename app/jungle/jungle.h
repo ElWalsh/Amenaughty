@@ -186,7 +186,6 @@ void jungle_limiter(unsigned amount);
 void jungle_break_mute(int on);
 void jungle_candy_solo(int on);
 void jungle_chaos(int on);                      /* held: chopped at random */
-void jungle_transition(int on);                 /* held: a snare rush into a change */
 const int32_t *jungle_stem_kick(void);          /* the block's kick, mono */
 void jungle_mash(int on);                       /* held: the breaks mashed up */
 int jungle_candy_active(void);

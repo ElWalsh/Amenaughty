@@ -183,9 +183,10 @@ static uint8_t hit_kind;
 static uint32_t hit_age, hit_rate, hit_phase, hit_step, hit_noise = 22222, hit_loop;
 static int16_t hit_mem[1024] PLAT_POOL;
 static volatile uint8_t ctl_mute, ctl_solo, ctl_mash, ctl_trip;
-static volatile uint8_t ctl_chaos, ctl_trans_key;
-static uint8_t chaos_now, trans_now, odd_at;
-static uint32_t perf_t, chaos_t;
+static volatile uint8_t ctl_chaos;
+static uint8_t chaos_now, odd_at;
+static uint32_t chaos_t;
+static int32_t candy_peak;
 static uint8_t mash_now, trip_now, trip_at, trip_slice;
 static int8_t trip_pitch;
 static uint32_t dub_held;
@@ -569,7 +570,6 @@ void jungle_break_mute(int on) { ctl_mute = on != 0; }
 void jungle_candy_solo(int on) { ctl_solo = on != 0; }
 void jungle_mash(int on) { ctl_mash = on != 0; }
 void jungle_chaos(int on) { ctl_chaos = on != 0; }
-void jungle_transition(int on) { ctl_trans_key = on != 0; }
 int jungle_candy_active(void) { return candy_left > 0; }
 uint32_t jungle_candy_steps(void) { return view_candy; }
 void jungle_echo_keys(int tape, int triplet) { ctl_dub = tape != 0; ctl_trip = triplet != 0; }
@@ -1153,6 +1153,13 @@ static JUNGLE_AUDIO_CODE void candy_render(int32_t *l, int32_t *r)
     }
     shape_now += (shape_to - shape_now) >> 6;
     x = mul_shr(x, shape_now, 15);
+    {   /* forward in the mix: peaks held, then the whole made up */
+        int32_t top = x < 0 ? -x : x;
+        candy_peak = top > candy_peak ? top : candy_peak - (candy_peak >> 9);
+        if (candy_peak > 11000) x = x * ((11000 << 10) / candy_peak + 1024) >> 11;   /* 2:1 above */
+        x = x * 2;
+        x = x > 22000 ? 22000 + (x - 22000) / 5 : x < -22000 ? -22000 + (x + 22000) / 5 : x;
+    }
     if (!(echo_at & 7U)) pos_now += pos_to > pos_now ? 1 : pos_to < pos_now ? -1 : 0;
     if ((candy_space == SPACE_JUMP || candy_space == SPACE_PINGPONG) && !candy_env) pos_now = pos_to;
     ear[ear_at & (EAR_SIZE - 1)] = (int16_t)x;
@@ -1215,7 +1222,7 @@ static JUNGLE_AUDIO_CODE int32_t punch(int32_t x)
             int32_t hit = over > 0 ? (over << 8) / (tr_fast + 1) : 0;
             int32_t tail = 256 - ((tr_short << 8) / (tr_long + 1));
             if (tail < 0) tail = 0;
-            int32_t want = 4096 + hit * amount * 80 / 127;                      /* the hit */
+            int32_t want = 4096 + hit * amount * 160 / 127;                      /* the hit */
             want = (want * (256 - tail * amount * 6 / (127 * 8))) >> 8;         /* the tail: gated */
             tr_gain += (want - tr_gain) / (want > tr_gain ? 2 : 6);
         }
@@ -1226,30 +1233,18 @@ static JUNGLE_AUDIO_CODE int32_t punch(int32_t x)
         tr_h2 += mul_shr(tr_h1 - tr_h2, 11500, 15);
         int32_t low = tr_l2 >> 8, mid = (tr_h2 >> 8) - low, high = x - (tr_h2 >> 8);
         x = mul_shr(mid, 4096 + (tr_gain - 4096) / 4, 12) + mul_shr(high, tr_gain, 12);
-        /* BOOM: a jump in the bass is the break's kick; it rings a 55 Hz note that dies away */
-        boom_in += mul_shr((in << 8) - boom_in, 700, 15);
-        int32_t bass = boom_in >> 8;
-        bass = bass < 0 ? -bass : bass;
-        boom_lp = bass > boom_lp ? bass : boom_lp - (boom_lp >> 9);
-        boom_bp += (boom_lp - boom_bp) >> 12;
-        if (boom_wait) --boom_wait;
-        else if (boom_lp > 2500 && boom_lp > boom_bp * 2) {
-            boom_env = 32767;
-            boom_phase = 0;
-            boom_wait = 5000U;
-        }
-        boom_phase += 55U * 97392U;
-        int32_t bt = (int32_t)boom_phase >> 16, ba = bt < 0 ? -bt : bt;
-        int32_t boom = ((bt * (32768 - ba)) >> 13) * boom_env >> 15;
-        boom = boom * amount / 127 * amount / 127 * 5 / 16;        /* comes in gradually, up to about 10000 */
-        boom_env -= (boom_env >> 12) + (boom_env ? 1 : 0);
-        x = (x * 7) >> 3;
+        /* BOOM: a resonance at 55 Hz that the kick sets ringing, held well under full scale */
+        boom_in += mul_shr((in << 8) - boom_in, 900, 15);
+        boom_bp += mul_shr(boom_in - boom_lp - mul_shr(boom_bp, 6000, 15), 257, 15);
+        boom_lp += mul_shr(boom_bp, 257, 15);
+        int32_t boom = mul_shr(boom_bp >> 8, 17000, 15) * amount / 127;
+        boom = boom > 7000 ? 7000 + (boom - 7000) / 4 : boom < -7000 ? -7000 + (boom + 7000) / 4 : boom;
         /* the sharpened part gives way if the sum would clip: the kick is not turned down with it */
         int32_t room = 31000 - (low < 0 ? -low : low), top = x < 0 ? -x : x;
         if (room < 2000) room = 2000;
         tr_peak = top > tr_peak ? top : tr_peak - (tr_peak >> 10);
         if (tr_peak > room) x = x * ((room << 10) / tr_peak) >> 10;
-        x += low + boom;
+        x += low + boom / 2;
     }
     if (limit) {
         x = mul_shr(x, 256 + limit * limit * 320 / (127 * 127), 8);  /* up to +7 dB into it */
@@ -1358,18 +1353,6 @@ static JUNGLE_AUDIO_CODE int32_t kick_render(int32_t *held)
     return x;
 }
 
-/* SNARE RUSH: the backbeat's snare, 8ths, 16ths, 32nds, 64ths, climbing all the way */
-static JUNGLE_AUDIO_CODE void rush_tick(uint32_t t)
-{
-    unsigned every = t < 2U * BEAT ? 2U * JUNGLE_TICKS : t < 3U * BEAT ? JUNGLE_TICKS :
-                     t < 4U * BEAT ? JUNGLE_TICKS / 2U : JUNGLE_TICKS / 4U;
-    if (t % every) return;
-    unsigned up = t / JUNGLE_TICKS;
-    mashing = mash_now;
-    trigger(steps[12].slice, (int)(up > 24U ? 24U : up), FULL, every, FULL, 0);
-    mashing = 0;
-}
-
 /* CHOP CHAOS: any slice on every 16th; the longer it is held, the more are bent, drawn out and doubled */
 static JUNGLE_AUDIO_CODE void chaos_tick(uint32_t t)
 {
@@ -1448,7 +1431,6 @@ static JUNGLE_AUDIO_CODE void on_tick(void)
         }
     }
     if (roll_now != 7U) odd_at = 0;
-    if (roll_now != 6U && !trans_now) perf_t = 0;
     stretch_all = roll_now && rolls[roll_now - 1U].kind == STRETCH_ALL;
     if (!(bar_tick % SHOT_TICKS)) {
         if (solo_now && !ctl_solo) candy_left = 0;
@@ -1466,8 +1448,6 @@ static JUNGLE_AUDIO_CODE void on_tick(void)
         trip_now = ctl_trip;
         if (ctl_chaos && !chaos_now) chaos_t = 0, candy_left = 0;
         chaos_now = ctl_chaos;
-        if (ctl_trans_key && !trans_now) perf_t = 0, candy_left = 0;
-        trans_now = ctl_trans_key;
         dub_send = ctl_dub;
         if (dub_send) {
             unsigned sx = (unsigned)JUNGLE_RATE * 150U / (ctl_eff ? (unsigned)ctl_eff : 1600U);
@@ -1494,10 +1474,7 @@ static JUNGLE_AUDIO_CODE void on_tick(void)
     if (offset == 0) view_candy = candy_left ? view_candy | 1U << step : view_candy & ~(1U << step);
     if (roll_now) candy_left = 0;              /* a held roll or a fill wins */
     if (roll_now || (seq_fire && s->active)) trip_left = 0;   /* a roll or a new hit ends the triplet */
-    if (roll_now == 6U || trans_now) {         /* SNARE RUSH (a white key, and the transition key) */
-        rush_tick(perf_t++);
-        trip_left = 0;
-    } else if (roll_now == 7U) {               /* ODD TIME: the loop cut to 7/8 while held */
+    if (roll_now == 7U) {               /* ODD TIME: the loop cut to 7/8 while held */
         if (offset == 0) {
             const struct jungle_step *o = &steps[odd_at];
             mashing = mash_now;
@@ -1686,7 +1663,7 @@ JUNGLE_AUDIO_CODE void jungle_render(int32_t *out, unsigned frames, uint32_t now
         for (unsigned i = 0; i < 2; ++i) if (voices[i].active) voices[i].releasing = 1;
         for (unsigned i = 0; i < 2; ++i) if (candy_voices[i].active) candy_voices[i].releasing = 1;
         candy_left = candy_rest = 0;
-        chaos_now = trans_now = 0;
+        chaos_now = 0;
         mute_now = solo_now = mash_now = trip_now = shot_hold = dub_send = 0;
         view_candy = 0;
         snap_len = snap_in = snap_out = snap_total = 0;
