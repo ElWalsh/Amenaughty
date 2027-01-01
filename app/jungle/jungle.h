@@ -185,6 +185,9 @@ void jungle_limiter(unsigned amount);
 /* Held keys, both acting on the next 8th: the break cut out, and CANDY without a gap. */
 void jungle_break_mute(int on);
 void jungle_candy_solo(int on);
+void jungle_chaos(int on);                      /* held: chopped at random */
+void jungle_transition(int on);                 /* held: a snare rush into a change */
+const int32_t *jungle_stem_kick(void);          /* the block's kick, mono */
 void jungle_mash(int on);                       /* held: the breaks mashed up */
 int jungle_candy_active(void);
 uint32_t jungle_candy_steps(void);              /* bit per step: CANDY took it, the last time round */
