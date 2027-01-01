@@ -1,6 +1,12 @@
 # Amenaughty
 
-Live jungle firmware for the M-VAVE FM-1. It plays a drum break and lets you tear it up from the panel.
+**A live performance instrument for breakcore, breakbeat, jungle and beat-mashing.** Firmware for the M-VAVE FM-1.
+
+- **Built to be played live.** Every move stays on the grid, so you can be reckless.
+- **No menu diving, no groovebox features.** One panel, immediate results.
+- **Audio fidelity first,** with separate channels for your DAW.
+
+The most difficult part of using Amenaughty should be choosing your breaks wisely.
 
 ## Play
 
@@ -16,29 +22,34 @@ Live jungle firmware for the M-VAVE FM-1. It plays a drum break and lets you tea
 | **PRESETS** | Step through your saved presets |
 | **SELECT** | Tempo (hold **SEL** for fine steps) |
 | **SEL + ALGORITHM** | Pitch the break down |
-| **OCT− / OCT+** | Half time / double time |
+| **OCT− / OCT+** | Half time / double time, without changing pitch |
 | **SEQ** | Automatic fills |
 | **REC** | Freeze the current pattern |
 | **HOME** | Back to the home screen; press again to reset Variation, Warp, Candy and Kick |
 
+## White keys
+
+Hold for stutters, rolls, stretch and echo. The sixth is a **snare rush**, and the seventh cuts the loop to **7/8**. They also work on the break that Mash is playing.
+
 ## Black keys
 
-Keys are in order from the left.
+In order from the left.
 
 | Key | What it does |
 |---|---|
-| **OP1–OP4** | Single hits: kick, snare, kick, snare |
-| **OP5** (hold) | Dub echo |
-| **OP6** (hold) | Triplet repeat |
-| **PIT** (hold) | Mute the break |
-| **GLO** (hold) | Mash: a mix of all your breaks |
-| **MONO** (hold) | Candy solo |
-| **POLY** (hold) | Feedback |
-| **Last black key** (hold) | Lo-fi max |
+| **OP1–OP3** | Single hits: kick, snare, kick |
+| **OP4** (hold) | Chop chaos: wilder the longer you hold |
+| **OP5** (hold) | Triplet repeat |
+| **OP6** (hold) | Transition: snare rush, then the next preset on the next bar |
+| **PIT** (hold) | Lo-fi max |
+| **GLO** (hold) | Feedback |
+| **MONO** (hold) | Mash: a mix of all your breaks |
+| **POLY** (hold) | Dub echo |
+| **Last black key** (hold) | Mute the break |
 
 ## Presets
 
-Press **SAVE** to open the list. A preset keeps the break and all your settings.
+Press **SAVE** to open the list. A preset keeps the break and your sound settings. It never changes the tempo.
 
 - **New:** choose **+ NEW PRESET** and press SAVE.
 - **Replace:** press SAVE twice on a preset.
@@ -58,13 +69,14 @@ Press **SAVE** to open the list. A preset keeps the break and all your settings.
 
 Amenaughty follows MIDI clock from USB, Bluetooth or the TRS input, and sends clock when you press PLAY on it. On your computer it currently appears as **AMENITY**.
 
-USB recording has six channels (44.1 kHz):
+USB recording has eight channels (44.1 kHz). The kick's pumping is only in the full mix.
 
 | Channels | Sound |
 |---|---|
 | 1–2 | Full mix |
 | 3–4 | Break |
 | 5–6 | Candy |
+| 7–8 | Kick |
 
 ## Breaks
 
