@@ -700,7 +700,9 @@ static void encoders_input(uint32_t btn, uint32_t now)
                 continue;
             uint32_t each = (now - last[k]) / (uint32_t)(d < 0 ? -d : d);
             last[k] = now;
-            e[EN_K1 + k] = d * (each < 30u ? 4 : each < 70u ? 2 : 1);
+            e[EN_K1 + k] = k == 3 && st.page == PAGE_MAIN   /* KICK: a flick takes it all the way */
+                ? d * (each < 40u ? 16 : each < 90u ? 7 : each < 160u ? 3 : 1)
+                : d * (each < 30u ? 4 : each < 70u ? 2 : 1);
         }
     if (st.page == PAGE_SAVE) {                  /* SELECT or PRESETS: the cursor; ALGORITHM: move the preset */
         int d = e[EN_SELECT] ? e[EN_SELECT] : e[EN_PRESET], n = (int)user_order.presets;
