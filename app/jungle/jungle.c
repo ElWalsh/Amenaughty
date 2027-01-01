@@ -1268,17 +1268,20 @@ static JUNGLE_AUDIO_CODE void mash_hit(unsigned step)
     mashing = 0;
 }
 
+/* the knob's 1..127 run from what used to be 23 to the top */
+static inline unsigned kick_drive_of(unsigned knob) { return knob ? 23U + (knob - 1U) * 104U / 126U : 0U; }
 static JUNGLE_AUDIO_CODE void kick_hit(void)
 {
-    unsigned a = ctl_kick;
+    unsigned a = kick_drive_of(ctl_kick);
     unsigned sixteenth = (unsigned)JUNGLE_RATE * 150U / (ctl_eff ? (unsigned)ctl_eff : 1600U);
     kick_age = 0;
     kick_phase = 0;
     kick_env = 32767;
     kick_inc = (250U + a * 2U) * 97392U;                  /* falls from here to 50 Hz */
     kick_hold = 1500U + a * 36U;                          /* longer and fatter up the knob */
-    pump_len = sixteenth * 3U;                            /* the mix is back by three quarters of the beat */
-    pump_hold = pump_len / 4U;
+    pump_len = 4400U;                                     /* down and back in 100 ms: the break's own kick only */
+    if (pump_len > sixteenth * 2U) pump_len = sixteenth * 2U;
+    pump_hold = pump_len / 3U;
 }
 
 /* one sample of the drum, and how far the rest is held down (0..256) */
@@ -1286,7 +1289,7 @@ static JUNGLE_AUDIO_CODE int32_t kick_render(int32_t *held)
 {
     *held = 0;
     if (kick_age >= (1U << 30)) return 0;
-    int32_t amount = ctl_kick, vol = ctl_kick_vol;
+    int32_t amount = (int32_t)kick_drive_of(ctl_kick), vol = ctl_kick_vol;
     kick_phase += kick_inc;
     uint32_t floor = 50U * 97392U;
     if (kick_inc > floor) kick_inc -= (kick_inc - floor) >> (amount > 90 ? 10 : 9);
@@ -1302,10 +1305,17 @@ static JUNGLE_AUDIO_CODE int32_t kick_render(int32_t *held)
     int32_t mag = d < 0 ? -d : d;
     x = d * 1024 / ((32768 + mag) >> 5);                  /* soft curve */
     x = x * 3 / 2;
+    if (amount > 60) {                                    /* a second stage, driven into the first's output */
+        int32_t e = x * (256 + (amount - 60) * 20) >> 8;  /* up to 6 times more */
+        e = e > 200000 ? 200000 : e < -200000 ? -200000 : e;
+        x = e * 1024 / ((32768 + (e < 0 ? -e : e)) >> 5) * 3 / 2;
+        int32_t fold = 30000 - (amount - 60) * 110;       /* and at the very top the peaks fold back */
+        if (x > fold) x = fold - (x - fold) / 4;
+        else if (x < -fold) x = -fold - (x + fold) / 4;
+    }
     int32_t top = 24000 - (amount > 80 ? (amount - 80) * 120 : 0);       /* gabber: the tops sheared off */
     x = x > top ? top : x < -top ? -top : x;
     if (amount > 80) x = x * 24000 / top;
-    if (amount < 8) x = x * amount / 8;
     x = x * vol / 127;
     /* the pump: down in a millisecond or two, back on a curve */
     int32_t want = 0;
@@ -1314,9 +1324,10 @@ static JUNGLE_AUDIO_CODE int32_t kick_render(int32_t *held)
         int32_t left = (int32_t)((pump_len - kick_age) * 256U / (pump_len - pump_hold));
         want = left * left >> 8;
     }
-    pump_now += want > pump_now ? 4 : want < pump_now ? -1 : 0;
+    pump_now += want > pump_now ? 16 : want < pump_now ? -1 : 0;
+    if (pump_now < 0) pump_now = 0;
     if (pump_now > 256) pump_now = 256;
-    *held = pump_now * (vol < 64 ? vol : 64) / 64 * 220 / 256;            /* at most 17 dB down */
+    *held = pump_now * (vol < 100 ? vol : 100) / 100;                      /* turned down with the kick */
     if (++kick_age >= pump_len && !kick_env) kick_age = 1U << 30;
     return x;
 }
@@ -1827,11 +1838,11 @@ JUNGLE_AUDIO_CODE void jungle_render(int32_t *out, unsigned frames, uint32_t now
         }
         int32_t held;
         int32_t kick = kick_render(&held);
-        kick_low += mul_shr((mix << 8) - kick_low, 620, 15);          /* 130 Hz */
-        if (ctl_kick && ctl_kick_vol) mix -= (kick_low >> 8) * 3 / 4;   /* the break's own bass makes room */
+        /* Only the bass steps aside, under 200 Hz where the break's kick lives; snares and hats barely dip. */
+        kick_low += mul_shr((mix << 8) - kick_low, 930, 15);
         if (held) {
-            int32_t g = 256 - held;
-            mix = mix * g >> 8;
+            int32_t low = kick_low >> 8, g = 256 - held * 48 / 256;
+            mix = ((mix - low) * g >> 8) + (low * (256 - held * 224 / 256) >> 8);
             cl = cl * g >> 8;
             cr = cr * g >> 8;
             echo_wl = echo_wl * g >> 8;
