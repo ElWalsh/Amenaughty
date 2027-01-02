@@ -23,13 +23,12 @@ The most difficult part of using Amenaughty should be choosing your breaks wisel
 | **SELECT** | Tempo (hold **SEL** for fine steps) |
 | **SEL + ALGORITHM** | Pitch the break down |
 | **OCT− / OCT+** | Half time / double time, without changing pitch |
-| **SEQ** | Automatic fills |
 | **REC** | Freeze the current pattern |
 | **HOME** | Back to the home screen; press again to reset Variation, Warp, Candy and Kick |
 
 ## White keys
 
-Hold for stutters, rolls, stretch and echo. The seventh cuts the loop to **7/8**. They also work on the break that Mash is playing.
+Hold for stutters, rolls, gate, stretch and echo. One cuts the loop to **7/8**. They also work on the break that Mash is playing.
 
 ## Black keys
 
@@ -37,15 +36,21 @@ In order from the left.
 
 | Key | What it does |
 |---|---|
-| **OP1–OP3** | Single hits: kick, snare, kick |
-| **OP4** (hold) | Chop chaos: wilder the longer you hold |
-| **OP5** (hold) | Triplet repeat |
-| **OP6** (hold) | Candy solo: constant Candy in place of the break |
-| **PIT** (hold) | Lo-fi max |
-| **GLO** (hold) | Feedback |
+| **OP1–OP3** | Single hits |
+| **OP4** (hold) | Triplet repeat |
+| **OP5** (hold) | Candy solo |
+| **OP6** (hold) | Lo-fi max |
+| **PIT** (hold) | Feedback |
+| **GLO** (hold) | Riser: a high-pass climbing to the next bar |
 | **MONO** (hold) | Mash: a mix of all your breaks |
 | **POLY** (hold) | Dub echo |
-| **Last black key** (hold) | Mute the break |
+| **Last black key** (hold) | Mute the break, once the current hit has played |
+
+## Buttons
+
+- **ARP:** Autofill, automatic fills.
+- **LFO:** Mixer. K1 break, K2 Candy, K3 kick, K4 DJ filter on the break (left low-pass, right high-pass).
+- **SEL** (tap repeatedly): tap tempo.
 
 ## Presets
 
@@ -61,7 +66,7 @@ Press **SAVE** to open the list. A preset keeps the break and your sound setting
 
 ## Effects pages
 
-- **FX:** K1 Saturate, K2 Compress, K3 Kick volume, K4 Transient (sharper hits and a little sub boom).
+- **FX:** K1 Saturate, K2 Compress, K4 Transient (sharper hits and a little sub boom).
 - **ENV:** four-band EQ.
 - **EDIT:** tap for MIDI and Bluetooth connections; hold to see processor use.
 
@@ -69,14 +74,14 @@ Press **SAVE** to open the list. A preset keeps the break and your sound setting
 
 Amenaughty follows MIDI clock from USB, Bluetooth or the TRS input, and sends clock when you press PLAY on it. On your computer it currently appears as **AMENITY**.
 
-USB recording has eight channels (44.1 kHz). The kick's pumping is only in the full mix.
+USB recording has six channels (44.1 kHz). The kick's pumping is only in the full mix.
 
 | Channels | Sound |
 |---|---|
 | 1–2 | Full mix |
-| 3–4 | Break |
+| 3 | Break (mono) |
+| 4 | Kick (mono) |
 | 5–6 | Candy |
-| 7–8 | Kick |
 
 ## Breaks
 
