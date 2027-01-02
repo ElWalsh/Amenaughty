@@ -14,7 +14,7 @@ release SEL
 tap ENV
 spin K1 4
 tap ENV
-tap SEQ
+tap ARP
 wait 3000
 expect store_writes 0
 tap PLAY
