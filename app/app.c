@@ -38,7 +38,7 @@ static uint32_t now_ticks(void) { return plat_ticks24(); }
 /* USB channels 3-4: the break alone; 5-6: CANDY alone. At the level they have in the mix on 1-2. */
 static void usb_parts(uint32_t n, uint32_t master_q12)
 {
-#if FM1B_UAC_CH >= 8
+#if FM1B_UAC_CH >= 6
     const int32_t *brk, *candy;
     unsigned max;
     uint32_t off = 0, run, j, c;
@@ -49,8 +49,8 @@ static void usb_parts(uint32_t n, uint32_t master_q12)
             return;
         for (j = 0; j < run && off < n && off < max; j++, off++, p += PLAT_USB_CH_STRIDE) {
             const int32_t *kick = jungle_stem_kick();
-            int32_t v[6] = {brk[2u * off], brk[2u * off + 1u], candy[2u * off], candy[2u * off + 1u], kick[off], kick[off]};
-            for (c = 0; c < 6u; c++) {
+            int32_t v[4] = {(brk[2u * off] + brk[2u * off + 1u]) / 2, kick[off], candy[2u * off], candy[2u * off + 1u]};
+            for (c = 0; c < 4u; c++) {
                 int32_t x = mul_shr(v[c] << 7, (int32_t)master_q12, 12) >> 8;
                 p[c] = (int16_t)(x > 32767 ? 32767 : x < -32768 ? -32768 : x);
             }
@@ -141,19 +141,19 @@ void app_tick(void)
 }
 
 /* ------------------------------------------------------------------ state --- */
-enum { PAGE_MAIN, PAGE_EQ, PAGE_FX, PAGE_LINK, PAGE_SAVE };
+enum { PAGE_MAIN, PAGE_EQ, PAGE_FX, PAGE_LINK, PAGE_SAVE, PAGE_MIX };
 enum { Q_SWEEP = 14, Q_FLAT = 8 };       /* the DJ filter rings only while K4 turns */
 static struct {
-    unsigned tempo, rhythm, candy, kick, kick_vol, limiter, transients, filter, warp, triplets, root, lofi, saturation, compression, brk;
+    unsigned lvl_break, lvl_candy, tempo, rhythm, candy, kick, kick_vol, limiter, transients, filter, warp, triplets, root, lofi, saturation, compression, brk;
     int transpose, eq_db[4];
     uint8_t playing, frozen, auto_roll, page, fx_used, external, coasting, filter_q;
     uint8_t calm;                            /* the screen's flashes off (connections page: UI), kept */
     uint32_t filter_turned, filter_q_step, clock_near;
-} st = {.tempo = 1600, .kick_vol = 100, .filter = 64, .root = 4, .filter_q = Q_FLAT};
+} st = {.tempo = 1600, .kick_vol = 100, .lvl_break = 100, .lvl_candy = 100, .filter = 64, .root = 4, .filter_q = Q_FLAT};
 
 static const uint8_t WHITE[16] = PLAT_WHITE_KEYS, BLACK[11] = PLAT_BLACK_KEYS;
 static const char *const ROLL_NAME[16] = {
-    "1/4 REPEAT", "BUILD", "STRETCH", "ECHO", "1/8 REPEAT", "1/8 DOWN", "ODD 7/8", "1/8 SHRINK",
+    "1/4 REPEAT", "BUILD", "STRETCH", "ECHO", "1/8 REPEAT", "1/8 DOWN", "ODD 7/8", "1/8 GATE",
     "1/16 REPEAT", "1/16 DOWN", "1/16 UP", "1/16 SHRINK", "1/32 REPEAT", "1/32 DOWN", "1/32 UP", "1/32 SHRINK"};
 static const char *const INSTANT_NAME[4] = {"FEEDBACK 75%", "LO-FI MAX", "OCTAVE DOWN", "FILTER SWEEP"};
 static const char *const NOTE_NAME[12] = {"C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"};
@@ -592,19 +592,21 @@ static void keys_input(uint32_t keys, uint32_t btn)
         for (i = 0; b && i < 3u; i++)
             if (down >> BLACK[i] & 1u)
                 jungle_one_shot(b->shots[i]);
-        jungle_chaos((int)(keys >> BLACK[3] & 1u));                                    /* OP4 */
-        jungle_echo_keys((int)(keys >> BLACK[9] & 1u), (int)(keys >> BLACK[4] & 1u));  /* POLY dub, OP5 triplets */
+        jungle_echo_keys((int)(keys >> BLACK[9] & 1u), (int)(keys >> BLACK[3] & 1u));  /* POLY dub, OP4 triplets */
         jungle_mash((int)(keys >> BLACK[8] & 1u));                                     /* MONO */
         jungle_break_mute((int)(keys >> BLACK[10] & 1u));                              /* the last one */
-        jungle_candy_solo((int)(keys >> BLACK[5] & 1u));                               /* OP6 */
+        jungle_candy_solo((int)(keys >> BLACK[4] & 1u));                               /* OP5 */
+        jungle_riser((int)(keys >> BLACK[7] & 1u));                                    /* GLO */
     }
     {                                        /* the top three black keys: instant effects while held */
-        uint32_t mask = (keys >> BLACK[7] & 1u) |              /* GLO: feedback */
-                        (keys >> BLACK[6] & 1u) << 1;          /* PIT: LO-FI MAX */
+        uint32_t mask = (keys >> BLACK[6] & 1u) |              /* PIT: feedback */
+                        (keys >> BLACK[5] & 1u) << 1;          /* OP6: LO-FI MAX */
         jungle_instant(mask);
     }
 }
 
+static int sel_used;                            /* SEL was used as a shift: not a tap */
+static void tap_tempo(uint32_t now);
 static void buttons_input(uint32_t btn, uint32_t now)
 {
     uint32_t pressed = btn & ~ui.btn, released = ui.btn & ~btn;
@@ -625,6 +627,8 @@ static void buttons_input(uint32_t btn, uint32_t now)
     }
     if (released >> B_FX & 1u)
         st.page = st.page == PAGE_FX ? PAGE_MAIN : PAGE_FX;
+    if (PRESSED(B_LFO))
+        st.page = st.page == PAGE_MIX ? PAGE_MAIN : PAGE_MIX;
     if (PRESSED(B_ENV))
         st.page = st.page == PAGE_EQ ? PAGE_MAIN : PAGE_EQ;
     if (PRESSED(B_PLAY)) {
@@ -645,7 +649,7 @@ static void buttons_input(uint32_t btn, uint32_t now)
         else
             jungle_freeze(st.frozen = !st.frozen);
     }
-    if (PRESSED(B_SEQ))
+    if (PRESSED(B_ARP))
         jungle_auto_roll(st.auto_roll = !st.auto_roll);
     if (PRESSED(B_HOME) && st.page != PAGE_MAIN) {   /* from another page: just back to the home screen */
         st.page = PAGE_MAIN;
@@ -677,11 +681,34 @@ static void buttons_input(uint32_t btn, uint32_t now)
         } else
             time_next(jungle_time_target() + 1);
     }
+    if (PRESSED(B_SEL))
+        sel_used = 0;
+    if ((btn >> B_SEL & 1u) && (pressed & ~(1u << B_SEL)))
+        sel_used = 1;
+    if ((released >> B_SEL & 1u) && !sel_used)
+        tap_tempo(now);
 #undef PRESSED
     if (pressed | released)
         ui.redraw = 1;
 }
 
+/* SEL tapped on its own (nothing else touched while it was down): tap tempo, over the last taps */
+static void tap_tempo(uint32_t now)
+{
+    static uint32_t last, sum, n;
+    uint32_t gap = now - last;
+    last = now;
+    if (gap > 1500u || (n && (gap * n > sum * 3u / 2u || gap * n * 3u / 2u < sum))) {
+        n = 0, sum = 0;                          /* too long, or a new speed: start again */
+        if (gap > 1500u)
+            return;
+    }
+    if (n >= 6u)
+        sum -= sum / n, n--;
+    sum += gap, n++;
+    if (!st.external)
+        set_tempo((int)(600000u * n / sum));
+}
 static unsigned turn(unsigned v, int32_t detents) { return (unsigned)clamp((int32_t)v + 2 * detents, 0, 127); }
 
 static void encoders_input(uint32_t btn, uint32_t now)
@@ -689,9 +716,9 @@ static void encoders_input(uint32_t btn, uint32_t now)
     int32_t e[NE], k;
     for (k = 0; k < NE; k++)
         if ((e[k] = plat_enc(k)) != 0)
-            ui.redraw = 1;
+            ui.redraw = 1, sel_used |= (int)(btn >> B_SEL & 1u);
     /* K1-K4 speed up with the hand: under 30 ms a detent they travel 4 times as far, under 70 ms twice */
-    if (st.page == PAGE_MAIN || st.page == PAGE_FX)
+    if (st.page == PAGE_MAIN || st.page == PAGE_FX || st.page == PAGE_MIX)
         for (k = 0; k < 4; k++) {
             static uint32_t last[4];
             int32_t d = e[EN_K1 + k];
@@ -717,6 +744,19 @@ static void encoders_input(uint32_t btn, uint32_t now)
             }
         }
         return;
+    }
+    if (st.page == PAGE_MIX) {                   /* K1 break, K2 candy, K3 kick, K4 DJ filter on the break */
+        if (e[EN_K1])
+            st.lvl_break = turn(st.lvl_break, e[EN_K1]);
+        if (e[EN_K2])
+            st.lvl_candy = turn(st.lvl_candy, e[EN_K2]);
+        if (e[EN_K1] || e[EN_K2])
+            jungle_levels(st.lvl_break, st.lvl_candy);
+        if (e[EN_K3])
+            jungle_kick_volume(st.kick_vol = turn(st.kick_vol, e[EN_K3]));
+        if (e[EN_K4])
+            jungle_filter(st.filter = turn(st.filter, e[EN_K4]));
+        e[EN_K1] = e[EN_K2] = e[EN_K3] = e[EN_K4] = 0;
     }
     if (e[EN_SELECT] && st.page == PAGE_LINK) {   /* on the connections page: the cursor */
         int row = (int)ui.link_row + (e[EN_SELECT] > 0 ? 1 : -1), last = link_ui_row();
@@ -750,7 +790,7 @@ static void encoders_input(uint32_t btn, uint32_t now)
         if (e[EN_K2])
             jungle_compression(st.compression = turn(st.compression, e[EN_K2]));
         if (e[EN_K3])
-            jungle_kick_volume(st.kick_vol = turn(st.kick_vol, e[EN_K3]));
+            (void)0;                             /* (kick volume is on the mixer) */
         if (e[EN_K4])
             jungle_transients(st.transients = turn(st.transients, e[EN_K4]));
     } else {
@@ -808,11 +848,13 @@ static void lights(void)
     if (st.frozen)
         btn |= 1u << B_REC;
     if (st.auto_roll)
-        btn |= 1u << B_SEQ;
+        btn |= 1u << B_ARP;
     if (st.page == PAGE_FX)
         btn |= 1u << B_FX;
     if (st.page == PAGE_EQ)
         btn |= 1u << B_ENV;
+    if (st.page == PAGE_MIX)
+        btn |= 1u << B_LFO;
     if (st.page == PAGE_LINK)
         btn |= 1u << B_EDIT;
     if (step >= 0)
@@ -828,7 +870,7 @@ static void lights(void)
         mid |= 1u << WHITE[roll];
     for (i = 0; i < 2u; i++)
         if (jungle_instant_active() >> i & 1u)
-            mid |= 1u << BLACK[7u - i];
+            mid |= 1u << BLACK[6u - i];
     int candy = jungle_playing() && jungle_candy_active();   /* red and green together: orange */
     if (candy)
         btn |= 1u << B_PLAY | LED_PLAY_GREEN;
@@ -1088,6 +1130,23 @@ static void draw(void)
     cv_blit(0, 38);
     /* what is happening, the modes, the knobs of the page */
     cv_begin(240, 126, bg);
+    if (st.page == PAGE_MIX) {
+        static const char *const name[4] = {"BREAK", "CANDY", "KICK", "FILTER"};
+        const unsigned v[4] = {st.lvl_break, st.lvl_candy, st.kick_vol, st.filter};
+        int c;
+        char num[8];
+        cv_text(6, 2, &FONT_S, "MIXER", C_CYAN);
+        for (c = 0; c < 4; c++) {
+            int x = 12 + c * 58, h = (int)(v[c] * 60u / 127u);
+            cv_rect(x, 26, 40, 62, C_GRAY);
+            cv_rect(x + 2, 27 + 60 - h, 36, h, c == 3 ? C_ORANGE : C_CYAN);
+            cv_text(x, 90, &FONT_XS, name[c], C_WHITE);
+            int_text((int32_t)v[c], num);
+            cv_text(x, 106, &FONT_XS, c == 3 && v[c] == 64u ? "OFF" : num, C_WHITE);
+        }
+        cv_blit(0, 114);
+        return;
+    }
     if (st.page == PAGE_SAVE) {
         int n = (int)user_order.presets, top = clamp((int)preset_cursor - 2, 0, n > 4 ? n - 4 : 0), r;
         for (r = 0; r < 5 && top + r <= n; r++) {
@@ -1113,11 +1172,11 @@ static void draw(void)
         cv_text(6, 0, &FONT_M, "BREAK MUTE", C_RED);
     else if (ui.keys >> BLACK[9] & 1u)
         cv_text(6, 0, &FONT_M, "DUB ECHO", C_CYAN);
-    else if (ui.keys >> BLACK[5] & 1u)
-        cv_text(6, 0, &FONT_M, "CANDY SOLO", C_ORANGE);
-    else if (ui.keys >> BLACK[3] & 1u)
-        cv_text(6, 0, &FONT_M, "CHOP CHAOS", C_ORANGE);
     else if (ui.keys >> BLACK[4] & 1u)
+        cv_text(6, 0, &FONT_M, "CANDY SOLO", C_ORANGE);
+    else if (ui.keys >> BLACK[7] & 1u)
+        cv_text(6, 0, &FONT_M, "RISER", C_ORANGE);
+    else if (ui.keys >> BLACK[3] & 1u)
         cv_text(6, 0, &FONT_M, "TRIPLETS", C_CYAN);
     else if (jungle_instant_active()) {      /* the first of them by name, + if there are more */
         unsigned fx = jungle_instant_active(), k = fx & 1u ? 0u : fx & 2u ? 1u : fx & 4u ? 2u : 3u;
@@ -1138,7 +1197,7 @@ static void draw(void)
         if (st.frozen)
             x = cv_text(x, 28, &FONT_XS, "FREEZE", C_ORANGE) + 10;
         if (st.auto_roll)
-            x = cv_text(x, 28, &FONT_XS, "SEQ FILL", C_GREEN) + 10;
+            x = cv_text(x, 28, &FONT_XS, "AUTOFILL", C_GREEN) + 10;
         if (st.transpose) {
             int_text(st.transpose, t);
             x = cv_text(x, 28, &FONT_XS, "TRANSPOSE", C_GRAY) + 4;
@@ -1162,8 +1221,6 @@ static void draw(void)
         value(6, 46, "SATURATE", t, st.saturation, 0);
         int_text((int32_t)st.compression, t);
         value(64, 46, "COMPRESS", t, st.compression, 0);
-        int_text((int32_t)st.kick_vol, t);
-        value(122, 46, "KICK VOL", t, st.kick_vol, 0);
         int_text((int32_t)st.transients, t);
         value(180, 46, "TRANSIENT", t, st.transients, 0);
     } else {
