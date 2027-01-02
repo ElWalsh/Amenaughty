@@ -96,13 +96,13 @@ static const uint16_t filter_hz[128] = {
 /* Damping 1/Q in Q14; jungle_filter_resonance sets it (host listening tests). */
 static volatile int32_t ctl_filter_damp = 20480; /* Q 0.8: flat; the panel raises it while sweeping */
 
-enum { REPEAT, DOWN, UP, SHRINK, BUILD, ECHO, STRETCH_ALL };
+enum { REPEAT, DOWN, UP, SHRINK, BUILD, ECHO, STRETCH_ALL, GATE };
 enum { STRETCH_KEY = 2 };
 #define BEAT (4 * JUNGLE_TICKS)
 /* Per roll key: ticks between hits and what each hit does. */
 static FM1_AUDIO_DATA const struct { uint8_t ticks, kind; } rolls[JUNGLE_ROLL_KEYS] = {
     { BEAT, REPEAT }, { BEAT, BUILD }, { 0, STRETCH_ALL }, { BEAT * 3 / 4, ECHO },
-    { BEAT / 2, REPEAT }, { BEAT / 2, DOWN }, { BEAT / 2, UP }, { BEAT / 2, SHRINK },
+    { BEAT / 2, REPEAT }, { BEAT / 2, DOWN }, { BEAT / 2, UP }, { BEAT / 2, GATE },
     { BEAT / 4, REPEAT }, { BEAT / 4, DOWN }, { BEAT / 4, UP }, { BEAT / 4, SHRINK },
     { BEAT / 8, REPEAT }, { BEAT / 8, DOWN }, { BEAT / 8, UP }, { BEAT / 8, SHRINK },
 };
@@ -183,9 +183,11 @@ static uint8_t hit_kind;
 static uint32_t hit_age, hit_rate, hit_phase, hit_step, hit_noise = 22222, hit_loop;
 static int16_t hit_mem[1024] PLAT_POOL;
 static volatile uint8_t ctl_mute, ctl_solo, ctl_mash, ctl_trip;
-static volatile uint8_t ctl_chaos;
-static uint8_t chaos_now, odd_at;
-static uint32_t chaos_t;
+static volatile uint8_t ctl_hp, ctl_lvl_break = 100, ctl_lvl_candy = 100;
+static uint8_t hp_now;
+static uint32_t hp_from;
+static int32_t hp_a, hp_to, hp_state[3][2];
+static uint8_t odd_at;
 static int32_t candy_peak;
 static uint8_t mash_now, trip_now, trip_at, trip_slice;
 static int8_t trip_pitch;
@@ -569,7 +571,8 @@ void jungle_roll_off(void) { ctl_roll = 0; }
 void jungle_break_mute(int on) { ctl_mute = on != 0; }
 void jungle_candy_solo(int on) { ctl_solo = on != 0; }
 void jungle_mash(int on) { ctl_mash = on != 0; }
-void jungle_chaos(int on) { ctl_chaos = on != 0; }
+void jungle_riser(int on) { ctl_hp = on != 0; }
+void jungle_levels(unsigned brk, unsigned candy) { ctl_lvl_break = clamp127(brk); ctl_lvl_candy = clamp127(candy); }
 int jungle_candy_active(void) { return candy_left > 0; }
 uint32_t jungle_candy_steps(void) { return view_candy; }
 void jungle_echo_keys(int tape, int triplet) { ctl_dub = tape != 0; ctl_trip = triplet != 0; }
@@ -697,6 +700,7 @@ static JUNGLE_AUDIO_CODE void trigger(unsigned slice, int pitch, int32_t gain, u
     if (pitch > 24) pitch = 24;
     stretch |= ctl_stretch_hold | stretch_all;
     if (!blk_data) return;
+    if (mute_now && !to_candy) return;
     int other = (to_candy || mashing) && candy_data;
     const uint8_t *from = other ? candy_data : blk_data;
     uint32_t from_frames = other ? candy_frames : blk_frames;
@@ -769,6 +773,8 @@ static JUNGLE_AUDIO_CODE void fire_roll(void)
         roll_gain = (roll_gain * 27853) >> 15; /* -1.4 dB per repeat */
         gate = (every * (8U - (n < 7 ? n : 7U))) >> 3;
         if (!gate) gate = 1;
+    } else if (variant == GATE) {
+        gate = every * 2U / 5U;                    /* on, off */
     } else if (variant == ECHO) {
         /* -2.5 dB and a lower cutoff per repeat: ~5 kHz, 2 kHz, 900 Hz ... */
         gain = roll_gain;
@@ -1353,20 +1359,6 @@ static JUNGLE_AUDIO_CODE int32_t kick_render(int32_t *held)
     return x;
 }
 
-/* CHOP CHAOS: any slice on every 16th; the longer it is held, the more are bent, drawn out and doubled */
-static JUNGLE_AUDIO_CODE void chaos_tick(uint32_t t)
-{
-    static const int8_t bend[6] = {-12, -7, 5, 7, 12, 19};
-    uint32_t wild = 12000U + t * 60U;
-    if (wild > 50000U) wild = 50000U;
-    unsigned half = JUNGLE_TICKS / 2U;
-    if (t % half || (t % JUNGLE_TICKS && rnd() >= wild / 2U)) return;
-    int pitch = rnd() < wild ? bend[rnd_below(6)] : 0;
-    mashing = mash_now;
-    trigger(rnd_below(JUNGLE_SLICES), pitch, FULL, t % JUNGLE_TICKS ? half : JUNGLE_TICKS, FULL, rnd() < wild / 4U);
-    mashing = 0;
-}
-
 static JUNGLE_AUDIO_CODE void on_tick(void)
 {
     if (pend_on && real_u % REAL_BAR == 0) {   /* the clock's next bar: the time waiting comes in, and the pattern
@@ -1446,8 +1438,6 @@ static JUNGLE_AUDIO_CODE void on_tick(void)
             candy_left = 0;
         }
         trip_now = ctl_trip;
-        if (ctl_chaos && !chaos_now) chaos_t = 0, candy_left = 0;
-        chaos_now = ctl_chaos;
         dub_send = ctl_dub;
         if (dub_send) {
             unsigned sx = (unsigned)JUNGLE_RATE * 150U / (ctl_eff ? (unsigned)ctl_eff : 1600U);
@@ -1457,6 +1447,16 @@ static JUNGLE_AUDIO_CODE void on_tick(void)
         }
     }
     if (shot_hold) --shot_hold;
+    {
+        uint32_t in_bar = bar_tick % (16U * JUNGLE_TICKS);
+        if (!(bar_tick % SHOT_TICKS)) {
+            if (ctl_hp && !hp_now) hp_from = in_bar;
+            hp_now = ctl_hp;
+        }
+        if (!in_bar) hp_from = 0;
+        uint32_t t = hp_now ? (in_bar - hp_from + 1U) * 256U / (16U * JUNGLE_TICKS - hp_from) : 0U;
+        hp_to = hp_now ? (int32_t)(200U + ((t * t) >> 8) * 45U) : 0;   /* to some 3 kHz */
+    }
     if (ctl_kick && !(bar_tick % BEAT_TICKS)) kick_hit();
     if (offset == 0 && ctl_candy && !roll_now && !snap_total && !solo_now && !mash_now && !trip_now) {
         unsigned sixteenth = (unsigned)JUNGLE_RATE * 150U / (ctl_eff ? (unsigned)ctl_eff : 1600U);
@@ -1482,9 +1482,6 @@ static JUNGLE_AUDIO_CODE void on_tick(void)
             mashing = 0;
             odd_at = (uint8_t)((odd_at + 1U) % 14U);
         }
-        trip_left = 0;
-    } else if (chaos_now && !roll_now) {
-        chaos_tick(chaos_t++);
         trip_left = 0;
     } else if (roll_now && !stretch_all) {
         mashing = mash_now;                    /* in MASH the white keys work on the mash's break */
@@ -1663,7 +1660,7 @@ JUNGLE_AUDIO_CODE void jungle_render(int32_t *out, unsigned frames, uint32_t now
         for (unsigned i = 0; i < 2; ++i) if (voices[i].active) voices[i].releasing = 1;
         for (unsigned i = 0; i < 2; ++i) if (candy_voices[i].active) candy_voices[i].releasing = 1;
         candy_left = candy_rest = 0;
-        chaos_now = 0;
+        hp_now = 0;
         mute_now = solo_now = mash_now = trip_now = shot_hold = dub_send = 0;
         view_candy = 0;
         snap_len = snap_in = snap_out = snap_total = 0;
@@ -1858,7 +1855,7 @@ JUNGLE_AUDIO_CODE void jungle_render(int32_t *out, unsigned frames, uint32_t now
             sr = snap[at + 260U < snap_total ? at + 260U : at] * rise >> 8;     /* wide */
             if (!snap_out) snap_total = 0;
         }
-        duck += mute_now ? (duck > 0 ? -8 : 0) : snap_total ? (duck > 0 ? -1 : 0) : (duck < 256 ? 8 : 0);
+        duck += snap_total ? (duck > 0 ? -1 : 0) : (duck < 256 ? 8 : 0);
         if (duck < 0) duck = 0;       /* out gently, back at once */
         if (duck > 256) duck = 256;
         mix = mix * duck >> 8;
@@ -1895,6 +1892,18 @@ JUNGLE_AUDIO_CODE void jungle_render(int32_t *out, unsigned frames, uint32_t now
         }
         int32_t held;
         int32_t kick = kick_render(&held);
+        mix = mix * (int32_t)ctl_lvl_break / 100;
+        cl = cl * (int32_t)ctl_lvl_candy / 100;
+        cr = cr * (int32_t)ctl_lvl_candy / 100;
+        if (!(fx_n & 15U)) hp_a += hp_to > hp_a ? (hp_to - hp_a + 7) >> 3 : -((hp_a - hp_to + 1) >> 1);
+        if (hp_a) {                              /* two poles of high-pass on all but the kick */
+            int32_t *part[3] = {&mix, &cl, &cr};
+            for (unsigned c = 0; c < 3U; ++c)
+                for (unsigned p = 0; p < 2U; ++p) {
+                    hp_state[c][p] += mul_shr((*part[c] << 8) - hp_state[c][p], hp_a, 15);
+                    *part[c] -= hp_state[c][p] >> 8;
+                }
+        }
         if (i < STEM_MAX) {
             stem_break[2 * i] = mix + echo_wl;
             stem_break[2 * i + 1] = mix + echo_wr;

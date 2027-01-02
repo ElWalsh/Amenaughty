@@ -185,7 +185,8 @@ void jungle_limiter(unsigned amount);
 /* Held keys, both acting on the next 8th: the break cut out, and CANDY without a gap. */
 void jungle_break_mute(int on);
 void jungle_candy_solo(int on);
-void jungle_chaos(int on);                      /* held: chopped at random */
+void jungle_riser(int on);                      /* held: a high-pass climbing to the next bar */
+void jungle_levels(unsigned brk, unsigned candy);   /* the mixer: 0..127, 100 as it is */
 const int32_t *jungle_stem_kick(void);          /* the block's kick, mono */
 void jungle_mash(int on);                       /* held: the breaks mashed up */
 int jungle_candy_active(void);
